@@ -268,6 +268,14 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(self._assignee_check(by, author="acc-po", me="dev-choi"), 0, by)
             self.assertEqual(self._assignee_check(by, author="acc-po", risk=True, me="tech-lee"), 1, by)
 
+    def test_lint_fixes_the_form_of_assignee_decisions(self):
+        url = "https://x.atlassian.net/browse/K-1?focusedCommentId=10"
+        for mark, ok in ((f"이슈 담당자({url}, 2026-12-27)", True), (f"Jira 이슈 담당자([답 코멘트]({url}), 2026-12-27)", False),
+                         (f"이슈 담당자, {url}", False)):
+            rules = [f["rule"] for f in m.lint_spec("spec.md", f"## 결정 사항\n\n- 이슈 담당자 화면. 결정: {mark}\n", None, None)]
+            self.assertEqual(rules, [] if ok else ["assignee-decision"], mark)
+        self.assertEqual(m.lint_spec("spec.md", f"## 결정 사항\n\n- 이슈 담당자를 유지한다. 결정: @po-kim({url}, 2026-12-27)\n", None, None), [])
+
     def test_assignee_decision_must_be_a_recorded_answer(self):
         url = "https://x.atlassian.net/browse/K-1?focusedCommentId=10"
         comment = {"author": {"ids": ["acc-dev"]}, "body": "좋아 보입니다", "created": "2026-12-17T11:00:00.000+0900"}
