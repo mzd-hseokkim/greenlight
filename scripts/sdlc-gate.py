@@ -739,7 +739,7 @@ def lint_spec(spec_path: str, text: str, issuetype: str | None, intent_text: str
                              "rule": "repro-ac",
                              "message": "버그 이슈의 첫 수용 조건은 \"AC-01 [재현]: 이슈 재현 절차를 기본 설정 그대로 밟으면 <기대 동작>\"이다. 재현 절차에 없는 설정·사전 조건을 붙이지 않는다"})
     for n, x in _items(_section(text, "결정 사항") or []):
-        if gln.ASSIGNEE in x.rpartition("결정:")[2] and not DECISION_RE.search(x):   # 형식이 다르면 decision_errors가 대조하지 못한다
+        if re.search(r"결정:\s*@?(?:\S+ )?" + gln.ASSIGNEE + r"\s*[(,]", x) and not DECISION_RE.search(x):   # 형식이 다르면 decision_errors가 대조하지 못한다
             findings.append({"file": spec_path, "line": n, "rule": "assignee-decision",
                              "message": f"이슈 담당자의 결정은 \"- <내용>. 결정: {gln.ASSIGNEE}(<답 코멘트 URL>, YYYY-MM-DD)\"로 적는다"})
     if intent_text is not None:

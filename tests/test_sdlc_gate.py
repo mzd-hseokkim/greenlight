@@ -274,7 +274,9 @@ class CheckTest(unittest.TestCase):
                          (f"이슈 담당자, {url}", False)):
             rules = [f["rule"] for f in m.lint_spec("spec.md", f"## 결정 사항\n\n- 이슈 담당자 화면. 결정: {mark}\n", None, None)]
             self.assertEqual(rules, [] if ok else ["assignee-decision"], mark)
-        self.assertEqual(m.lint_spec("spec.md", f"## 결정 사항\n\n- 이슈 담당자를 유지한다. 결정: @po-kim({url}, 2026-12-27)\n", None, None), [])
+        for line in (f"이슈 담당자를 유지한다. 결정: @po-kim({url}, 2026-12-27)", "무인 실행이면 이슈 담당자를 바꾸지 않는다.",
+                     f"결정: 제품 책임자(이슈 담당자와 합의, {url})"):
+            self.assertEqual(m.lint_spec("spec.md", f"## 결정 사항\n\n- {line}\n", None, None), [], line)
 
     def test_assignee_decision_must_be_a_recorded_answer(self):
         url = "https://x.atlassian.net/browse/K-1?focusedCommentId=10"
