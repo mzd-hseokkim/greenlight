@@ -242,11 +242,14 @@ def link_types(c) -> list[dict]:
 
 # ---------------------------------------------------------------- 코멘트
 
+def _person(user: dict) -> dict:
+    return {"ids": [str(user[k]).lower() for k in ("accountId", "emailAddress") if user.get(k)], "name": user.get("displayName")}
+
+
 def comment_view(base: str, key: str, cm: dict) -> dict:
     author = cm.get("author") or {}
-    ids = [str(author[k]).lower() for k in ("accountId", "emailAddress") if author.get(k)]
     return {"id": str(cm.get("id")), "url": comment_url(base, key, cm.get("id")), "body": cm.get("body") or "",
-            "created": cm.get("created"), "author": {"ids": ids, "name": author.get("displayName")}}
+            "created": cm.get("created"), "author": _person(author)}
 
 
 def comments(c, key: str) -> list[dict]:
@@ -301,6 +304,13 @@ def transition(c, key: str, tid: str) -> str | None:
 def whoami(c) -> dict:
     d = c.request("GET", "/rest/api/2/myself")
     return {"accountId": d.get("accountId"), "displayName": d.get("displayName"), "email": d.get("emailAddress")}
+
+
+def assignee(c, key: str) -> dict | None:
+    """이슈 담당자 {ids, name}. 형식은 코멘트의 author와 같다. 없으면 None."""
+    data = c.request("GET", f"/rest/api/2/issue/{key}", query={"fields": "assignee"})
+    who = (data.get("fields") or {}).get("assignee")
+    return _person(who) if who else None
 
 
 def assign(c, key: str, account: str) -> None:

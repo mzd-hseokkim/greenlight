@@ -35,6 +35,9 @@ def headless() -> bool:
     return "1" in (os.environ.get("GREENLIGHT_HEADLESS"), os.environ.get("JIRA_TASK_HEADLESS"))
 
 
+# 승인자 표에 없는 이슈 담당자. gh 계정을 모르므로 login 자리에 이 이름을 쓴다 (GitHub 계정이 될 수 없는 글자라 멘션되지 않는다)
+ASSIGNEE = "이슈 담당자"
+
 HEADLESS_ENV = {"GREENLIGHT_HEADLESS": "1", "JIRA_TASK_HEADLESS": "1"}
 
 

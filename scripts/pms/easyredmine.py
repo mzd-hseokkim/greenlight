@@ -707,6 +707,12 @@ def update(c, key: str, fields: dict) -> None:
             raise SystemExit(f"pms-cli: {key}의 {ref}가 바뀌지 않았다 — 권한이나 워크플로를 확인한다")
 
 
+def assignee(c, key: str) -> dict | None:
+    """이슈 담당자 {ids, name}. 형식은 코멘트의 author와 같다. 없으면 None."""
+    who = _issue(c, _id(c, key), "journals").get("assigned_to") or {}
+    return {"ids": [str(who["id"])], "name": who.get("name")} if who.get("id") else None
+
+
 def assign(c, key: str, account: str) -> None:
     update(c, key, {"assignee": account})
 

@@ -492,12 +492,32 @@ def _ts(value: str | None):
         return None
 
 
-def worker_accounts(c: Client, login: str) -> list[dict]:
-    """작업 담당자 본인의 Jira 계정. 본인 작업이면 승인자 표에 적지 않아도 답을 인정한다."""
-    if not login:
-        return []
+def _me_ids(c: Client) -> list[str]:
     me = cmd_whoami(c, [], {})
-    return [{"role": "작업 담당자", "login": login, "jira": str(v).lower()} for v in (me["accountId"], me["email"]) if v]
+    return [str(v).lower() for v in (me["accountId"], me["email"]) if v]
+
+
+def _other_assignee(c: Client, key: str) -> dict | None:
+    """토큰 주인이 아닌 이슈 담당자. 담당자가 토큰 주인이면 None — 에이전트 전용 계정이 담당자여도 스스로 답할 수 없다."""
+    who = c.pms.assignee(c, key)
+    return who if who and who["ids"] and not set(who["ids"]) & set(_me_ids(c)) else None
+
+
+def worker_accounts(c: Client, login: str, key: str | None = None, table: list[dict] | None = None) -> list[dict]:
+    """작업 담당자의 이슈 트래커 계정. 승인자 표에 적지 않아도 답을 인정한다.
+
+    토큰 주인(login을 알 때)과, key를 주면 이슈 담당자. 담당자가 승인자 표(table)에 있으면 표의 login으로 적는다.
+    """
+    out = [{"role": "작업 담당자", "login": login, "jira": i} for i in _me_ids(c)] if login else []
+    who = _other_assignee(c, key) if key else None
+    if who:
+        known = next((x["login"] for x in table or [] if x["jira"] in who["ids"]), gln.ASSIGNEE)
+        out += [{"role": "이슈 담당자", "login": known, "jira": i} for i in who["ids"]]
+    return out
+
+
+def _assignee_login(accounts: list[dict]) -> str:
+    return next((x["login"] for x in accounts if x["role"] == "이슈 담당자"), "")
 
 
 def collect_answers(questions: list[dict], comments: list[dict], approvers: list[dict],
@@ -591,7 +611,7 @@ def questions_comment(questions: list[dict], logins: list[str], account: str = "
     if any(q.get("class") == "defaultable" for q in questions):
         out.append("")
         out.append("defaultable 질문을 모두 제안대로 진행해도 되면 `DELEGATE defaultable` 한 줄만 남겨도 됩니다.")
-    out += ["", f"답할 사람: {', '.join('@' + x for x in logins)}" if logins else
+    out += ["", f"답할 사람: {', '.join(x if x == gln.ASSIGNEE else '@' + x for x in logins)}" if logins else
             f"답할 사람의 Jira 계정을 알 수 없습니다. AGENTS.md 승인자 표의 계정 옆에 `{account}`를 적어 base 브랜치에 머지해 주세요."]
     return "\n".join(out)
 
@@ -603,8 +623,10 @@ def ask_questions(c: Client, key: str, ctx_file: str, ctx: dict, include_session
         return {"key": key, "asked": [], "url": None}
     gate = _load_script("sdlc-gate.py")
     agents_md, _ = gate.base_agents(os.path.dirname(ctx_file), ctx)
-    can = gate.answerers(ctx, agents_md)
-    mapped = [gate.current_login(), *(x["login"] for x in gate.parse_approver_jira(agents_md))]
+    table = gate.parse_approver_jira(agents_md)
+    owner = _assignee_login(worker_accounts(c, "", key, table))
+    can = gate.answerers(ctx, agents_md, owner)
+    mapped = [gate.current_login(), owner, *(x["login"] for x in table)]
     who = sorted({x for q in todo for x in can(q)} & set(mapped))
     made = cmd_comment(c, [key, questions_comment(todo, who, c.pms.ACCOUNT_FORMAT)], {})
     url = c.pms.comment_url(c.base, key, made["id"])
@@ -631,10 +653,12 @@ def cmd_answers(c: Client, a: list[str], opt: dict):
     if any(not q.get("answer") for q in questions):
         gate = _load_script("sdlc-gate.py")
         agents_md, _ = gate.base_agents(os.path.dirname(ctx_file), ctx)
-        approvers = worker_accounts(c, gate.current_login()) + gate.parse_approver_jira(agents_md)
+        table = gate.parse_approver_jira(agents_md)
+        workers = worker_accounts(c, gate.current_login(), key, table)
+        approvers = workers + table
         entries, delegated, ignored = collect_answers(
             questions, c.pms.comments(c, key), approvers,
-            gate.answerers(ctx, agents_md), bool(ctx.get("riskSignals")))
+            gate.answerers(ctx, agents_md, _assignee_login(workers)), bool(ctx.get("riskSignals")))
         if not approvers:
             ignored.append({"url": None, "reason": "gh 로그인을 확인하지 못했고 승인자 표에도 Jira 계정이 없어 답한 사람을 확인할 수 없다"})
     if entries:
@@ -689,7 +713,8 @@ def cmd_fixes(c: Client, a: list[str], opt: dict):
         return {"key": key, "fixes": [], "ignored": []}
     gate = _load_script("sdlc-gate.py")
     agents_md, _ = gate.base_agents(os.path.dirname(ctx_file), ctx)
-    approvers = worker_accounts(c, gate.current_login()) + gate.parse_approver_jira(agents_md)
+    table = gate.parse_approver_jira(agents_md)
+    approvers = worker_accounts(c, gate.current_login(), key, table) + table
     todo, ignored = collect_fixes(comments, approvers, c.pms.comment_refs)
     done = {f.get("id") for f in ctx.get("prFixes") or [] if f.get("doneAt")}   # 고쳤지만 답글을 아직 못 단 요청
     return {"key": key, "fixes": [f for f in todo if f["id"] not in done], "ignored": ignored}
@@ -744,6 +769,10 @@ def cmd_whoami(c: Client, a: list[str], opt: dict):
 def cmd_assign(c: Client, a: list[str], opt: dict):
     key = _arg(a, 0, "KEY")
     who = a[1] if len(a) > 1 else "me"
+    if who == "me" and gln.headless():   # 에이전트 전용 계정으로 돌릴 수 있다. 담당자는 사람으로 둔다
+        now = _other_assignee(c, key)
+        if now:
+            return {"key": key, "assignee": now["ids"][0], "kept": f"무인 실행이라 담당자 {now['name'] or ''}를 바꾸지 않았다"}
     account = cmd_whoami(c, [], {})["accountId"] if who == "me" else who
     c.pms.assign(c, key, account)
     return {"key": key, "assignee": account}

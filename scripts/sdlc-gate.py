@@ -289,20 +289,21 @@ def jira_comment(url: str) -> dict | None:
         raise GateError(f"이슈 코멘트를 읽지 못했다: {url} ({e})")
 
 
-def worker_accounts() -> list[dict]:
-    """작업 담당자의 Jira 계정 → [{role, login, jira}]. 설정된 Jira 토큰의 주인이 지금 gh 계정과 같은 사람이라고 본다."""
+def worker_accounts(key: str | None = None, table: list[dict] | None = None) -> list[dict]:
+    """작업 담당자의 Jira 계정 → [{role, login, jira}]. 설정된 Jira 토큰의 주인이 지금 gh 계정과 같은 사람이라고 본다. 이슈 담당자도 넣는다."""
     cli = _jira_cli()
     try:
-        return cli.worker_accounts(cli.Client(cli.load_credentials()), current_login())
+        return cli.worker_accounts(cli.Client(cli.load_credentials()), current_login(), key, table)
     except (cli.JiraError, SystemExit) as e:
         raise GateError(f"이슈 트래커 계정을 확인하지 못했다 ({e})")
 
 
-def jira_login(comment: dict, agents_md: str) -> str | None:
+def jira_login(comment: dict, agents_md: str, key: str | None = None) -> str | None:
     """코멘트 작성자의 gh login. 승인자 표에서 찾고, 없으면 작업 담당자 본인인지 본다."""
     ids = comment["author"]["ids"]
-    found = next((x["login"] for x in parse_approver_jira(agents_md) if x["jira"] in ids), None)
-    return found or next((x["login"] for x in worker_accounts() if x["jira"] in ids), None)
+    table = parse_approver_jira(agents_md)
+    found = next((x["login"] for x in table if x["jira"] in ids), None)
+    return found or next((x["login"] for x in worker_accounts(key, table) if x["jira"] in ids), None)
 
 
 def answer_errors(ctx: dict, agents_md: str) -> list[str]:
@@ -317,9 +318,12 @@ def answer_errors(ctx: dict, agents_md: str) -> list[str]:
         if comment is None:
             errors.append(f"{qid}의 답 코멘트가 이슈에 없다: {url or '(URL 없음)'}")
             continue
-        login = jira_login(comment, agents_md)
+        login = jira_login(comment, agents_md, ctx.get("taskId"))
         if login is None or login != a.get("by"):
             errors.append(f"{qid}의 답 {url}의 작성자가 @{a.get('by')}이 아니다")
+            continue
+        if login == gln.ASSIGNEE and login not in answerers(ctx, agents_md, login)(q):
+            errors.append(f"{qid}는 이슈 담당자가 답할 수 있는 질문이 아니다: {url}")
             continue
         answers, delegated, _ = _jira_cli().parse_answers(comment["body"])
         labels = [o.get("label") for o in q.get("options") or []]
@@ -353,18 +357,22 @@ def approvers_for(artifact: str, risk: bool, table: dict[str, list[str]],
     return allowed - {""}, warnings
 
 
-def answerers(ctx: dict, agents_md: str):
-    """질문 → 답할 수 있는 login 집합. 그 산출물의 승인자이고, 제품 질문(intent·spec)은 등급과 관계없이 제품 책임자도 답한다."""
+def answerers(ctx: dict, agents_md: str, assignee: str = ""):
+    """질문 → 답할 수 있는 login 집합. 그 산출물의 승인자이고, 제품 질문(intent·spec)은 등급과 관계없이 제품 책임자도 답한다.
+
+    assignee(이슈 담당자의 login)는 작업을 실행하는 계정이 답할 수 있는 질문에만 답한다.
+    """
     table, risk, level = parse_approver_table(agents_md), bool(ctx.get("riskSignals")), ctx.get("level")
     worker: list[str] = []   # 승인자 표가 없으면 작업 담당자가 모든 질문에 답한다 (승인 규칙과 같다)
 
     def allowed(q: dict) -> set[str]:
         product = q.get("artifact") in ("intent", "spec")
         artifact = q["artifact"] if product and level == "L3" else "plan"
-        if (not table or (artifact == "plan" and not risk)) and not worker:
+        own = not table or (artifact == "plan" and not risk)
+        if own and not worker:
             worker.append(current_login())   # 작업 담당자 = 작업을 실행하는 계정 (PR이 아직 없을 수 있다)
         got, _ = approvers_for(artifact, risk, table, worker[0] if worker else "", [])
-        return got | (set(table.get(ROLE_PRODUCT, [])) if product else set())
+        return got | ({assignee} - {""} if own else set()) | (set(table.get(ROLE_PRODUCT, [])) if product else set())
     return allowed
 
 
@@ -474,7 +482,7 @@ def reply_fix(pr_number: int, fix: dict, text: str) -> None:
         raise GateError(f"답글을 달지 못했다: {p.stderr.strip()}")
 
 
-def decision_errors(spec_text: str, pr: dict, agents_md: str = "") -> tuple[list[str], list[str]]:
+def decision_errors(spec_text: str, pr: dict, agents_md: str = "", key: str | None = None) -> tuple[list[str], list[str]]:
     """spec "결정 사항"의 코멘트 URL이 이 PR에서 그 계정이 남긴 코멘트인지 본다 → (오류, 경고).
 
     Jira 코멘트면 Jira에서 읽어 작성자를 대조한다. 그 밖의 URL(다른 PR, 회의록)은 확인할 수 없어 경고로만 남긴다.
@@ -493,7 +501,7 @@ def decision_errors(spec_text: str, pr: dict, agents_md: str = "") -> tuple[list
         login, url = d.group(1).lower(), d.group(2)
         if _jira_cli().is_comment_url(url):
             comment = jira_comment(url)
-            author = jira_login(comment, agents_md) if comment else None
+            author = jira_login(comment, agents_md, key) if comment else None
             if comment is None:
                 errors.append(f"결정 기록 {url}이 이슈에 없다")
             elif author is None:
@@ -539,9 +547,9 @@ def check(key: str, artifact: str, level: str | None, risk: bool | None) -> tupl
     warnings += warns
     files = target_files(key, artifact, level)
     spec_file = next((f for f in files if f.endswith("spec.md")), None)
-    errs = answer_errors(ctx, agents_md)
+    errs = answer_errors({**ctx, "riskSignals": ctx.get("riskSignals") or [0]} if risk else ctx, agents_md)
     if spec_file and (root / spec_file).is_file():
-        more, warns = decision_errors((root / spec_file).read_text(encoding="utf-8"), pr, agents_md)
+        more, warns = decision_errors((root / spec_file).read_text(encoding="utf-8"), pr, agents_md, key)
         errs += more
         warnings += warns
     if errs:
@@ -653,7 +661,7 @@ _FENCE = re.compile(r"^\s*(?:(?:[-*+]|\d+\.|>)\s+)*(`{3,}|~{3,})")
 BUG_TYPES = {"bug", "버그"}
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(.*\S)?\s*$")
 _AC_LINE = re.compile(r"^\s*(?:[-*+]\s+|\|\s*)?\**(AC-\d+)")
-DECISION_RE = re.compile(r"결정:\s*@([A-Za-z0-9-]+)\s*\(\s*(https?://[^\s,()]+)\s*,\s*\d{4}-\d{2}-\d{2}\s*\)")
+DECISION_RE = re.compile(r"결정:\s*@?(" + gln.ASSIGNEE + r"|(?<=@)[A-Za-z0-9-]+)\s*\(\s*(https?://[^\s,()]+)\s*,\s*\d{4}-\d{2}-\d{2}\s*\)")
 _NONE_RE = re.compile(r"^(?:-|(?:해당\s*)?없음(?:\s*[.:,—–(-].*)?)$")
 
 

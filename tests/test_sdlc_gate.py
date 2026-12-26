@@ -245,6 +245,23 @@ class CheckTest(unittest.TestCase):
         with mock.patch.object(m, "jira_comment", return_value=comment), mock.patch.object(m, "worker_accounts", return_value=me):
             self.assertEqual(self.run_check([], me="dev-choi")[0], 0)
 
+    def test_assignee_answer_is_checked(self):
+        url = "https://x.atlassian.net/browse/K-1?focusedCommentId=10"
+        self.set_questions([{"id": "Q-01", "text": "?", "options": [{"label": "A"}, {"label": "B"}],
+                             "answer": {"choice": "B", "source": "jira", "url": url, "by": "이슈 담당자"}}])
+        comment = {"author": {"ids": ["acc-dev"]}, "body": "ANSWER Q-01 2"}
+        who = [{"role": "작업 담당자", "login": "이슈 담당자", "jira": "acc-dev"}]
+        with mock.patch.object(m, "jira_comment", return_value=comment), mock.patch.object(m, "worker_accounts", return_value=who):
+            self.assertEqual(self.run_check([], me="dev-choi")[0], 0)
+            # 위험 신호가 있는 계획은 담당자가 정할 수 없다 — context에 적혀 있어도 쓰지 않는다
+            self.assertEqual(self.run_check([], risk=True, me="tech-lee")[0], 1)
+
+    def test_decision_by_assignee_is_a_valid_record(self):
+        self.assertTrue(m.DECISION_RE.search("- 전체 숫자. 결정: @이슈 담당자(https://x/browse/K-1?focusedCommentId=1, 2026-12-27)"))
+        self.assertTrue(m.DECISION_RE.search("- 전체 숫자. 결정: 이슈 담당자(https://x/browse/K-1?focusedCommentId=1, 2026-12-27)"))
+        self.assertFalse(m.DECISION_RE.search("- 전체 숫자. 결정: po-kim(https://x/browse/K-1?focusedCommentId=1, 2026-12-27)"))
+        self.assertFalse(m.DECISION_RE.search("- 전체 숫자. 결정: @아무나(https://x/browse/K-1?focusedCommentId=1, 2026-12-27)"))
+
     def test_who_can_answer(self):
         with mock.patch.object(m, "current_login", return_value="dev-choi"):
             def who(artifact, agents=AGENTS, **ctx):

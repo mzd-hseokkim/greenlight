@@ -28,6 +28,7 @@ def _load(name, file):
 
 m = _load("jira_cli_rm", "pms-cli.py")
 gate = _load("sdlc_gate_rm", "sdlc-gate.py")
+gln = m.gln
 rm = m.easyredmine
 BASE = "https://pm.example.com"
 CREDS = {"PMS": "easyredmine", "JIRA_URL": BASE + "/", "API_KEY": "secret-key", "JIRA_DEFAULT_PROJECT": None}
@@ -424,6 +425,17 @@ class CommentTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.comment_by_url(c, bad)
         self.assertEqual(rm.comment_refs(f"요청: {self.URL}"), {"31"})
+
+    def test_answer_from_assignee_of_an_agent_run(self):
+        q = [{"id": "Q-01", "options": [{"label": "가"}, {"label": "나"}], "askedAt": "2026-12-23T01:00:00Z"}]
+        for owner, by in ((42, gln.ASSIGNEE), (7, None)):   # 7은 API 키의 주인(에이전트)이다
+            c, _ = client({**self.ROUTES, "/users/current.json": {"user": {"id": 7, "firstname": "a", "lastname": "b"}}})
+            real = c.request
+            c.request = lambda method, path, *a, **k: ({"issue": {**self.ROUTES["/issues/1.json"]["issue"], "assigned_to": {"id": owner, "name": "홍"}}}
+                                                       if path == "/issues/1.json" else real(method, path, *a, **k))
+            people = m.worker_accounts(c, "", "RM-1")
+            entries, _, _ = m.collect_answers(q, rm.comments(c, "RM-1"), people)
+            self.assertEqual([e["answer"]["by"] for e in entries], [by] if by else [])
 
     def test_answer_from_worker_and_from_approver_table(self):
         c, _ = client({**self.ROUTES, "/users/current.json": ME})
