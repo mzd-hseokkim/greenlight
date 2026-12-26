@@ -47,7 +47,7 @@ $ python3 scripts/pms-cli.py config set --pms easyredmine https://pm.example.com
 | `url` | `<KEY>` | `{key, url}` |
 | `transition` | `<KEY> <id \| 상태명 \| @progress \| @review \| @done>` | `{key, status}` — 전이 후 재조회한 실제 상태 (별도 fresh fetch 불필요) |
 | `whoami` | — | `{accountId, displayName, email}` |
-| `assign` | `<KEY> [accountId \| me]` | `{key, assignee}` |
+| `assign` | `<KEY> [accountId \| me]` | `{key, assignee}` — 무인 실행이고 다른 담당자가 이미 있으면 바꾸지 않고 `kept`(이유)를 더한다 |
 | `update` | `<KEY> '<fields json>'` | `{key, updated: [필드명]}` — `description`은 markdown으로 주면 변환 |
 | `create` | `'<json>' \| @file` | `{key, id}` — `{"project","summary","issuetype","description","parent","labels","priority","assignee":"me"}` |
 | `link` | `<TYPE> <OUTWARD> <INWARD>` | 예: `link Blocks MAE-1 MAE-2` = MAE-1 blocks MAE-2 |

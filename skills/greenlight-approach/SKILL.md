@@ -91,7 +91,7 @@ python3 "$CTX_UPDATE_PY" <TASK-ID> - - "<worktree>/.greenlight-context.json" --c
      ```
      `all_answered`가 `false`면 산출물을 쓰지 않고 Step 7 "답변 대기"로 끝낸다. `ignored`의 이유는 요약에 옮긴다.
    - `session`으로 받은 답만 `--questions '{"id":"Q-01","answer":{"choice":"<고른 선택지>","note":"<덧붙인 말>","source":"session"}}'`로 기록한다. Jira 답은 `answers pull`만 기록할 수 있다.
-4. **결정 기록**: 답을 Step 3에 반영하고 spec "결정 사항"에 옮긴다. 결정자와 URL은 Jira 답이면 `answer.by`와 `answer.url`(답 코멘트), `session` 답이면 아래 PR 코멘트 URL이다. `delegated`는 줄 끝에 ` — 위임`을 붙이고 승인 요청·계획 확정 요약의 "에이전트가 정한 것"에 한 줄씩 적는다.
+4. **결정 기록**: 답을 Step 3에 반영하고 spec "결정 사항"에 옮긴다. 결정자와 URL은 Jira 답이면 `answer.by`(`이슈 담당자`면 `@` 없이 그대로)와 `answer.url`(답 코멘트), `session` 답이면 아래 PR 코멘트 URL이다. `delegated`는 줄 끝에 ` — 위임`을 붙이고 승인 요청·계획 확정 요약의 "에이전트가 정한 것"에 한 줄씩 적는다.
    받은 답은 출처와 관계없이 PR 코멘트로도 남긴다. PR이 아직 없으면(첫 실행) 결정 사항 없이 Step 4·5-1까지 한 뒤 코멘트를 남기고, 결정 사항을 넣어 한 번 더 커밋한다 — Step 5-3의 대상 커밋은 이 커밋이다. 이미 남긴 답은 다시 남기지 않는다.
 
 ```markdown

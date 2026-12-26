@@ -78,7 +78,7 @@ python3 "<scripts>/sdlc-gate.py" prior-prs <TASK-ID>   # {"reopened": bool, "prs
 
 1. `python3 "<scripts>/pms-cli.py" whoami` → 현재 토큰 사용자의 `accountId`·`displayName`.
 2. `cachedIssue.assignee`(또는 Step 1의 현재 담당자)가 이미 이 사용자면 **호출 생략** (중복 write 방지).
-3. 다르면 `python3 "<scripts>/pms-cli.py" assign <TASK-ID>` (기본 me).
+3. 다르면 `python3 "<scripts>/pms-cli.py" assign <TASK-ID>` (기본 me). 무인 실행이면 스크립트가 이미 있는 담당자를 바꾸지 않고 `kept`를 돌려준다 — 그대로 두고 완료 요약의 담당자 줄에 그 사람을 적는다.
 
 **비차단**: 권한 부족 등으로 실패하면 한 줄 경고만 출력하고 워크플로를 계속한다 (transition 단계와 동일 정책).
 ```
