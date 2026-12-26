@@ -433,9 +433,16 @@ class CommentTest(unittest.TestCase):
             real = c.request
             c.request = lambda method, path, *a, **k: ({"issue": {**self.ROUTES["/issues/1.json"]["issue"], "assigned_to": {"id": owner, "name": "홍"}}}
                                                        if path == "/issues/1.json" else real(method, path, *a, **k))
-            people = m.worker_accounts(c, "", "RM-1")
-            entries, _, _ = m.collect_answers(q, rm.comments(c, "RM-1"), people)
+            entries, _, _ = m.collect_answers(q, rm.comments(c, "RM-1"), [], lambda q: set(), False, m.written_by_assignee(c, "RM-1"), lambda q: True)
             self.assertEqual([e["answer"]["by"] for e in entries], [by] if by else [])
+
+    def test_assignee_history(self):
+        c, _ = client({"/issues/1.json": {"issue": issue(1, assigned_to={"id": 9, "name": "새"}, journals=[
+            {"id": 40, "user": {"id": 42}, "created_on": "2026-12-24T00:00:00Z", "details": [{"name": "assigned_to_id", "old_value": "42", "new_value": "9"}]}])},
+            "/users/current.json": {"user": {"id": 7}}})
+        owned = m.written_by_assignee(c, "RM-1")
+        for who, at, ok in (("42", "2026-12-23T00:00:00Z", True), ("9", "2026-12-23T00:00:00Z", False), ("9", "2026-12-25T00:00:00Z", True)):
+            self.assertEqual(owned({"created": at, "author": {"ids": [who]}}), ok, (who, at))
 
     def test_answer_from_worker_and_from_approver_table(self):
         c, _ = client({**self.ROUTES, "/users/current.json": ME})

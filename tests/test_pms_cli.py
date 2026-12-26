@@ -352,12 +352,13 @@ class AnswersPullTest(unittest.TestCase):
         out = m.cmd_answers(c, ["pull", "T-1"], {"ctx": str(self.ctx)})
         return out, json.loads(self.ctx.read_text(encoding="utf-8"))["questions"]
 
-    def pull_as_agent(self, questions, comments, assignee, **ctx):
+    def pull_as_agent(self, questions, comments, assignee, histories=(), total=None, **ctx):
         """에이전트 전용 계정으로 돌리는 무인 실행. gh 로그인을 알 수 없고 토큰 주인은 agent다."""
         self.ctx.write_text(json.dumps({"taskId": "T-1", "level": "L2", "questions": questions, **ctx}), encoding="utf-8")
         c = m.Client(CREDS)
         c.request = lambda method, path, **k: ({"accountId": "AGENT"} if path.endswith("/myself") else {"comments": comments}
-                                               if path.endswith("/comment") else {"fields": {"assignee": assignee}})
+                                               if path.endswith("/comment") else {"fields": {"assignee": assignee},
+                                                     "changelog": {"histories": list(histories), "total": len(histories) if total is None else total}})
         load = m._load_script
 
         def as_app(name):
@@ -380,6 +381,24 @@ class AnswersPullTest(unittest.TestCase):
         # 담당자가 아닌 사람
         out, _ = self.pull_as_agent([q], [_cm("30", "ANSWER Q-01 2", account="other")], dev)
         self.assertEqual((out["applied"], len(out["ignored"])), ([], 1))
+
+    def test_assignee_at_the_time_of_writing_counts(self):
+        def moved(at, before):
+            return {"created": at, "items": [{"field": "status", "from": "1"}, {"field": "assignee", "from": before}]}
+        q, new = {**_q("Q-01"), "artifact": "plan"}, {"accountId": "NEW", "displayName": "새 담당자"}
+        later, earlier = moved("2026-12-18T09:00:00.000+0900", "DEV"), moved("2026-12-17T10:30:00.000+0900", "DEV")
+        for who, histories, total, ok in (("dev", [later], None, True),      # 답한 뒤 담당자가 바뀌었다
+                                          ("new", [later], None, False),     # 담당자가 되기 전에 쓴 답
+                                          ("new", [earlier], None, True), ("dev", [earlier], None, False),
+                                          ("dev", [later], 200, False)):     # 이력을 다 읽지 못하면 인정하지 않는다
+            out, _ = self.pull_as_agent([q], [_cm("33", "ANSWER Q-01 2", account=who)], new, histories, total)
+            self.assertEqual(out["all_answered"], ok, (who, histories, total))
+
+    def test_assignee_delegates_only_what_they_can_answer(self):
+        q, dev = {**_q("Q-01", "defaultable"), "artifact": "plan"}, {"accountId": "DEV", "displayName": "개발자"}
+        cm = [_cm("34", "DELEGATE defaultable", account="dev")]
+        self.assertEqual(self.pull_as_agent([q], cm, dev)[0]["delegated"], ["Q-01"])
+        self.assertEqual(self.pull_as_agent([q], cm, dev, riskSignals=[4])[0]["delegated"], [])
 
     def test_agent_as_assignee_cannot_answer_itself(self):
         q = {**_q("Q-01"), "artifact": "plan"}

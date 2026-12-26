@@ -313,6 +313,15 @@ def assignee(c, key: str) -> dict | None:
     return _person(who) if who else None
 
 
+def assignee_changes(c, key: str) -> tuple[dict | None, list[tuple[str, str]], bool]:
+    """담당자 이력 → (지금 담당자, [(바뀐 시각, 바뀌기 전 계정 id)] 최근 순, 이력을 다 읽었는지)."""
+    data = c.request("GET", f"/rest/api/2/issue/{key}", query={"fields": "assignee", "expand": "changelog"})
+    who, log = (data.get("fields") or {}).get("assignee"), data.get("changelog") or {}
+    rows = log.get("histories") or []
+    changes = [(h.get("created"), str(i.get("from") or "").lower()) for h in rows for i in h.get("items") or [] if i.get("field") == "assignee"]
+    return _person(who) if who else None, sorted(changes, key=lambda x: x[0] or "", reverse=True), len(rows) >= (log.get("total") or 0)
+
+
 def assign(c, key: str, account: str) -> None:
     c.request("PUT", f"/rest/api/2/issue/{key}/assignee", body={"accountId": account})
 

@@ -492,39 +492,61 @@ def _ts(value: str | None):
         return None
 
 
+_UNKNOWN_AUTHOR = "작성자 {}는 작업 담당자도, 이슈 담당자도, AGENTS.md 승인자 표에 Jira 계정이 적힌 사람도 아니다"
+
+
+def _at(login: str) -> str:
+    return login if login == gln.ASSIGNEE else f"@{login}"
+
+
 def _me_ids(c: Client) -> list[str]:
     me = cmd_whoami(c, [], {})
     return [str(v).lower() for v in (me["accountId"], me["email"]) if v]
 
 
 def _other_assignee(c: Client, key: str) -> dict | None:
-    """토큰 주인이 아닌 이슈 담당자. 담당자가 토큰 주인이면 None — 에이전트 전용 계정이 담당자여도 스스로 답할 수 없다."""
+    """토큰 주인이 아닌 이슈의 지금 담당자."""
     who = c.pms.assignee(c, key)
     return who if who and who["ids"] and not set(who["ids"]) & set(_me_ids(c)) else None
 
 
-def worker_accounts(c: Client, login: str, key: str | None = None, table: list[dict] | None = None) -> list[dict]:
-    """작업 담당자의 이슈 트래커 계정. 승인자 표에 적지 않아도 답을 인정한다.
+def worker_accounts(c: Client, login: str) -> list[dict]:
+    """작업 담당자 본인(토큰 주인)의 Jira 계정. 본인 작업이면 승인자 표에 적지 않아도 답을 인정한다."""
+    return [{"role": "작업 담당자", "login": login, "jira": i} for i in _me_ids(c)] if login else []
 
-    토큰 주인(login을 알 때)과, key를 주면 이슈 담당자. 담당자가 승인자 표(table)에 있으면 표의 login으로 적는다.
+
+def written_by_assignee(c: Client, key: str):
+    """코멘트 → 쓸 때 이슈 담당자였던 사람의 것인지. 그 뒤 담당자가 바뀌어도 답은 유효하고, 담당자가 되기 전에 쓴 것은 세지 않는다.
+
+    토큰 주인의 것은 항상 False — 에이전트 전용 계정이 담당자여도 스스로 답할 수 없다.
     """
-    out = [{"role": "작업 담당자", "login": login, "jira": i} for i in _me_ids(c)] if login else []
-    who = _other_assignee(c, key) if key else None
-    if who:
-        known = next((x["login"] for x in table or [] if x["jira"] in who["ids"]), gln.ASSIGNEE)
-        out += [{"role": "이슈 담당자", "login": known, "jira": i} for i in who["ids"]]
-    return out
+    loaded: list = []
 
-
-def _assignee_login(accounts: list[dict]) -> str:
-    return next((x["login"] for x in accounts if x["role"] == "이슈 담당자"), "")
+    def check(comment: dict) -> bool:
+        at, ids = _ts(comment.get("created")), set(comment["author"]["ids"])
+        if not at or not ids:
+            return False
+        if not loaded:
+            loaded.append((*c.pms.assignee_changes(c, key), set(_me_ids(c))))
+        now, changes, complete, me = loaded[0]
+        if ids & me:
+            return False
+        owner = set(now["ids"]) if now else set()
+        for when, before in changes:
+            t = _ts(when)
+            if t is None or t <= at:
+                return bool(ids & owner)
+            owner = {before} - {""}
+        return complete and bool(ids & owner)
+    return check
 
 
 def collect_answers(questions: list[dict], comments: list[dict], approvers: list[dict],
-                    allowed=None, risk: bool = False):
+                    allowed=None, risk: bool = False, owned=lambda cm: False, worker_can=lambda q: False):
     """코멘트에서 답·위임을 골라 context --questions 항목으로 만든다 → (entries, delegated ids, ignored).
 
     allowed(question) → 그 질문에 답할 수 있는 login 집합. None이면 승인자 표의 모든 사람.
+    owned(comment) → 이슈 담당자가 쓴 코멘트인지, worker_can(question) → 담당자가 답할 수 있는 질문인지.
     """
     by_jira = {x["jira"]: x["login"] for x in approvers}
     known = {q["id"]: q for q in questions}
@@ -537,14 +559,15 @@ def collect_answers(questions: list[dict], comments: list[dict], approvers: list
         answers, delegates, unread = parse_answers(cm["body"])
         if not (answers or delegates or unread):
             continue
-        login = next((by_jira[i] for i in cm["author"]["ids"] if i in by_jira), None)
+        own = owned(cm)
+        login = next((by_jira[i] for i in cm["author"]["ids"] if i in by_jira), gln.ASSIGNEE if own else None)
         if login is None:
-            ignored.append({"url": url, "reason": f"작성자 {cm['author']['name'] or '?'}는 작업 담당자도, AGENTS.md 승인자 표에 Jira 계정이 적힌 사람도 아니다"})
+            ignored.append({"url": url, "reason": _UNKNOWN_AUTHOR.format(cm["author"]["name"] or "?")})
             continue
         ignored += [{"url": url, "reason": f"형식을 읽지 못했다: {line[:80]}"} for line in unread]
         at = _ts(cm.get("created"))
         if delegates:
-            delegations.append({"url": url, "by": login, "at": at})
+            delegations.append({"url": url, "by": login, "at": at, "own": own})
         for qid, num, memo in answers:
             q = known.get(qid)
             if q is None:
@@ -564,8 +587,8 @@ def collect_answers(questions: list[dict], comments: list[dict], approvers: list
             if asked and at and at < asked:
                 ignored.append({"url": url, "reason": f"{qid} 질문을 묻기 전 코멘트"})
                 continue
-            if login not in can(q):
-                ignored.append({"url": url, "reason": f"@{login}은 {qid}({q.get('artifact') or '-'})의 승인자가 아니다"})
+            if login not in can(q) and not (own and worker_can(q)):
+                ignored.append({"url": url, "reason": f"{_at(login)}은 {qid}({q.get('artifact') or '-'})의 승인자가 아니다"})
                 continue
             found[qid] = {"id": qid, "answer": {"choice": choice, "note": memo, "source": "jira", "url": url, "by": login}}
     delegated = []
@@ -577,7 +600,8 @@ def collect_answers(questions: list[dict], comments: list[dict], approvers: list
                 continue
             # 사람이 질문과 분류를 본 뒤에 남긴 위임만 쓴다
             asked = _ts(q.get("askedAt"))
-            d = next((d for d in reversed(delegations) if asked and d["at"] and d["at"] >= asked and d["by"] in can(q)), None)
+            d = next((d for d in reversed(delegations) if asked and d["at"] and d["at"] >= asked
+                      and (d["by"] in can(q) or d["own"] and worker_can(q))), None)
             if d is None:
                 ignored.append({"url": delegations[-1]["url"], "reason": f"{qid}에는 위임을 적용하지 않는다 (질문보다 먼저 썼거나 이 질문의 승인자가 아니다)"})
                 continue
@@ -611,7 +635,7 @@ def questions_comment(questions: list[dict], logins: list[str], account: str = "
     if any(q.get("class") == "defaultable" for q in questions):
         out.append("")
         out.append("defaultable 질문을 모두 제안대로 진행해도 되면 `DELEGATE defaultable` 한 줄만 남겨도 됩니다.")
-    out += ["", f"답할 사람: {', '.join(x if x == gln.ASSIGNEE else '@' + x for x in logins)}" if logins else
+    out += ["", f"답할 사람: {', '.join(_at(x) for x in logins)}" if logins else
             f"답할 사람의 Jira 계정을 알 수 없습니다. AGENTS.md 승인자 표의 계정 옆에 `{account}`를 적어 base 브랜치에 머지해 주세요."]
     return "\n".join(out)
 
@@ -624,10 +648,13 @@ def ask_questions(c: Client, key: str, ctx_file: str, ctx: dict, include_session
     gate = _load_script("sdlc-gate.py")
     agents_md, _ = gate.base_agents(os.path.dirname(ctx_file), ctx)
     table = gate.parse_approver_jira(agents_md)
-    owner = _assignee_login(worker_accounts(c, "", key, table))
-    can = gate.answerers(ctx, agents_md, owner)
-    mapped = [gate.current_login(), owner, *(x["login"] for x in table)]
+    can, worker_can = gate.answerers(ctx, agents_md), gate.worker_can(ctx, agents_md)
+    mapped = [gate.current_login(), *(x["login"] for x in table)]
     who = sorted({x for q in todo for x in can(q)} & set(mapped))
+    owner = _other_assignee(c, key) if any(worker_can(q) for q in todo) else None
+    if owner:
+        login = next((x["login"] for x in table if x["jira"] in owner["ids"]), gln.ASSIGNEE)
+        who += [login] if login not in who else []
     made = cmd_comment(c, [key, questions_comment(todo, who, c.pms.ACCOUNT_FORMAT)], {})
     url = c.pms.comment_url(c.base, key, made["id"])
     upd = _load_script("context-update.py")
@@ -653,13 +680,12 @@ def cmd_answers(c: Client, a: list[str], opt: dict):
     if any(not q.get("answer") for q in questions):
         gate = _load_script("sdlc-gate.py")
         agents_md, _ = gate.base_agents(os.path.dirname(ctx_file), ctx)
-        table = gate.parse_approver_jira(agents_md)
-        workers = worker_accounts(c, gate.current_login(), key, table)
-        approvers = workers + table
+        approvers = worker_accounts(c, gate.current_login()) + gate.parse_approver_jira(agents_md)
+        comments, owned = c.pms.comments(c, key), written_by_assignee(c, key)
         entries, delegated, ignored = collect_answers(
-            questions, c.pms.comments(c, key), approvers,
-            gate.answerers(ctx, agents_md, _assignee_login(workers)), bool(ctx.get("riskSignals")))
-        if not approvers:
+            questions, comments, approvers, gate.answerers(ctx, agents_md), bool(ctx.get("riskSignals")),
+            owned, gate.worker_can(ctx, agents_md))
+        if not approvers and not entries:
             ignored.append({"url": None, "reason": "gh 로그인을 확인하지 못했고 승인자 표에도 Jira 계정이 없어 답한 사람을 확인할 수 없다"})
     if entries:
         upd = _load_script("context-update.py")
@@ -670,7 +696,7 @@ def cmd_answers(c: Client, a: list[str], opt: dict):
             "applied": [e["id"] for e in entries if e["id"] not in delegated], "delegated": delegated, "ignored": ignored}
 
 
-def collect_fixes(comments: list[dict], approvers: list[dict], refs) -> tuple[list[dict], list[dict]]:
+def collect_fixes(comments: list[dict], approvers: list[dict], refs, owned=lambda cm: False) -> tuple[list[dict], list[dict]]:
     """코멘트의 수정 요청 → (아직 답글이 없는 요청, 인정하지 않은 요청). 코멘트 하나가 한 항목이다.
 
     refs(본문) → 본문이 가리키는 코멘트 id들. 답글이 어느 요청의 것인지 URL로 찾는다.
@@ -682,8 +708,8 @@ def collect_fixes(comments: list[dict], approvers: list[dict], refs) -> tuple[li
         items = [] if cm["id"] in done or FIX_RESULT in cm["body"] else parse_fixes(cm["body"])
         if not items:
             continue
-        if not set(cm["author"]["ids"]) & allowed:
-            ignored.append({"url": cm["url"], "reason": f"작성자 {cm['author']['name'] or '?'}는 작업 담당자도, AGENTS.md 승인자 표에 Jira 계정이 적힌 사람도 아니다"})
+        if not set(cm["author"]["ids"]) & allowed and not owned(cm):
+            ignored.append({"url": cm["url"], "reason": _UNKNOWN_AUTHOR.format(cm["author"]["name"] or "?")})
             continue
         todo.append({"id": f"j{cm['id']}", "url": cm["url"], "thread": None, "items": items})
     return todo, ignored
@@ -713,9 +739,8 @@ def cmd_fixes(c: Client, a: list[str], opt: dict):
         return {"key": key, "fixes": [], "ignored": []}
     gate = _load_script("sdlc-gate.py")
     agents_md, _ = gate.base_agents(os.path.dirname(ctx_file), ctx)
-    table = gate.parse_approver_jira(agents_md)
-    approvers = worker_accounts(c, gate.current_login(), key, table) + table
-    todo, ignored = collect_fixes(comments, approvers, c.pms.comment_refs)
+    approvers = worker_accounts(c, gate.current_login()) + gate.parse_approver_jira(agents_md)
+    todo, ignored = collect_fixes(comments, approvers, c.pms.comment_refs, written_by_assignee(c, key))
     done = {f.get("id") for f in ctx.get("prFixes") or [] if f.get("doneAt")}   # 고쳤지만 답글을 아직 못 단 요청
     return {"key": key, "fixes": [f for f in todo if f["id"] not in done], "ignored": ignored}
 

@@ -245,16 +245,39 @@ class CheckTest(unittest.TestCase):
         with mock.patch.object(m, "jira_comment", return_value=comment), mock.patch.object(m, "worker_accounts", return_value=me):
             self.assertEqual(self.run_check([], me="dev-choi")[0], 0)
 
-    def test_assignee_answer_is_checked(self):
+    def _assignee_check(self, by, author="acc-dev", owned=True, body="ANSWER Q-01 2", **kw):
         url = "https://x.atlassian.net/browse/K-1?focusedCommentId=10"
-        self.set_questions([{"id": "Q-01", "text": "?", "options": [{"label": "A"}, {"label": "B"}],
-                             "answer": {"choice": "B", "source": "jira", "url": url, "by": "이슈 담당자"}}])
-        comment = {"author": {"ids": ["acc-dev"]}, "body": "ANSWER Q-01 2"}
-        who = [{"role": "작업 담당자", "login": "이슈 담당자", "jira": "acc-dev"}]
-        with mock.patch.object(m, "jira_comment", return_value=comment), mock.patch.object(m, "worker_accounts", return_value=who):
-            self.assertEqual(self.run_check([], me="dev-choi")[0], 0)
-            # 위험 신호가 있는 계획은 담당자가 정할 수 없다 — context에 적혀 있어도 쓰지 않는다
-            self.assertEqual(self.run_check([], risk=True, me="tech-lee")[0], 1)
+        self.set_questions([{"id": "Q-01", "text": "?", "artifact": "plan", "options": [{"label": "A"}, {"label": "B"}],
+                             "answer": {"choice": "B", "source": "jira", "url": url, "by": by}}])
+        comment = {"author": {"ids": [author]}, "body": body, "created": "2026-12-17T11:00:00.000+0900"}
+        with mock.patch.object(m, "jira_comment", return_value=comment), mock.patch.object(m, "worker_accounts", return_value=[]), \
+                mock.patch.object(m, "by_assignee", return_value=lambda cm: owned):
+            return self.run_check([], **kw)[0]
+
+    def test_assignee_answer_is_checked(self):
+        self.assertEqual(self._assignee_check(m.gln.ASSIGNEE, me="dev-choi"), 0)
+        self.assertEqual(self._assignee_check(m.gln.ASSIGNEE, owned=False, me="dev-choi"), 1)
+        # 위험 신호가 있는 계획은 담당자가 정할 수 없다 — context에 적혀 있어도 쓰지 않는다
+        self.assertEqual(self._assignee_check(m.gln.ASSIGNEE, risk=True, me="tech-lee"), 1)
+
+    def test_assignee_listed_later_keeps_the_answer(self):
+        Path(self.d, "AGENTS.md").write_text(AGENTS.replace("@po-kim", "@po-kim (jira: acc-po)"), encoding="utf-8")
+        git(self.d, "commit", "-qam", "jira 계정")
+        # 답한 뒤 승인자 표에 올랐다. 다른 역할이면 담당자 몫의 질문에만 유효하다
+        for by in (m.gln.ASSIGNEE, "po-kim"):
+            self.assertEqual(self._assignee_check(by, author="acc-po", me="dev-choi"), 0, by)
+            self.assertEqual(self._assignee_check(by, author="acc-po", risk=True, me="tech-lee"), 1, by)
+
+    def test_assignee_decision_must_be_a_recorded_answer(self):
+        url = "https://x.atlassian.net/browse/K-1?focusedCommentId=10"
+        comment = {"author": {"ids": ["acc-dev"]}, "body": "좋아 보입니다", "created": "2026-12-17T11:00:00.000+0900"}
+        for mark in (f"이슈 담당자({url}, 2026-12-27)", f"@이슈 담당자([Jira 답변]({url}), 2026-12-27)"):
+            spec = f"## 결정 사항\n\n- 전체 숫자. 결정: {mark}\n"
+            with mock.patch.object(m, "jira_comment", return_value=comment), mock.patch.object(m, "worker_accounts", return_value=[]):
+                self.assertIn("반영한 코멘트가 아니다", m.decision_errors(spec, {"number": 1}, "", {})[0][0])
+                self.assertEqual(m.decision_errors(spec, {"number": 1}, "", {"questions": [{"id": "Q-01", "answer": {"url": url}}]})[0], [])
+            with mock.patch.object(m, "jira_comment", return_value=None):
+                self.assertIn("이슈에 없다", m.decision_errors(spec, {"number": 1}, "", {})[0][0])
 
     def test_decision_by_assignee_is_a_valid_record(self):
         self.assertTrue(m.DECISION_RE.search("- 전체 숫자. 결정: @이슈 담당자(https://x/browse/K-1?focusedCommentId=1, 2026-12-27)"))

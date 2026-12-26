@@ -713,6 +713,13 @@ def assignee(c, key: str) -> dict | None:
     return {"ids": [str(who["id"])], "name": who.get("name")} if who.get("id") else None
 
 
+def assignee_changes(c, key: str) -> tuple[dict | None, list[tuple[str, str]], bool]:
+    """담당자 이력 → (지금 담당자, [(바뀐 시각, 바뀌기 전 사용자 번호)] 최근 순, 이력을 다 읽었는지)."""
+    rows = _issue(c, _id(c, key), "journals").get("journals") or []
+    changes = [(j.get("created_on"), str(d.get("old_value") or "")) for j in rows for d in j.get("details") or [] if d.get("name") == "assigned_to_id"]
+    return assignee(c, key), sorted(changes, key=lambda x: x[0] or "", reverse=True), True
+
+
 def assign(c, key: str, account: str) -> None:
     update(c, key, {"assignee": account})
 
