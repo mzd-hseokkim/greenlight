@@ -21,6 +21,7 @@ OPTS = [{"label": "A"}, {"label": "B"}]
 
 class FakeGate:
     todo, ignored, replies, broken = [], [], [], False
+    reviews = {}   # 번호 → 요청. 실행기가 그 번호를 줬을 때만 돌려준다
 
     @classmethod
     def fetch_pr(cls, branch, superseded=None):
@@ -29,9 +30,9 @@ class FakeGate:
         return {"number": 7, "state": "OPEN"}
 
     @classmethod
-    def fix_requests(cls, root, ctx, pr):
+    def fix_requests(cls, root, ctx, pr, reviews=()):
         done = {f["id"] for f in ctx.get("prFixes") or [] if f.get("doneAt")}
-        return [f for f in cls.todo if f["id"] not in done], cls.ignored
+        return [f for f in [*cls.todo, *(cls.reviews[n] for n in reviews if n in cls.reviews)] if f["id"] not in done], cls.ignored
 
     @classmethod
     def reply_fix(cls, number, fix, text):
@@ -97,7 +98,7 @@ class AutoRunTest(unittest.TestCase):
         self.write()
         self.cli = FakeCli()
         real = m._load
-        env = {k: v for k, v in os.environ.items() if k not in ("GREENLIGHT_HEADLESS", "CLAUDE_PID")}
+        env = {k: v for k, v in os.environ.items() if k not in ("GREENLIGHT_HEADLESS", "GREENLIGHT_FIX_FILE", "CLAUDE_PID")}
         for p in (mock.patch.object(m, "_load", lambda n: {"sdlc-gate.py": FakeGate, "pms-cli.py": self.cli}.get(n) or real(n)),
                   mock.patch.dict(os.environ, env, clear=True)):
             p.start()
@@ -490,6 +491,110 @@ class AutoRunTest(unittest.TestCase):
         self.pr_fix("c1", broken=True)
         self.write()
         self.assertEqual(self.begin()["args"]["fixItems"], [])
+
+    # ---- 외부 실행기가 넘긴 고칠 내용 (GREENLIGHT_FIX_FILE)
+
+    def head(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True, check=True).stdout.strip()
+
+    def fix_file(self, data):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = Path(d.name).resolve() / "fix.json"
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        p = mock.patch.dict(os.environ, {"GREENLIGHT_FIX_FILE": str(path)})
+        p.start()
+        self.addCleanup(p.stop)
+        return path
+
+    def ci(self, sha=None, **extra):
+        return {"version": 1, "ci": {"headSha": sha or self.head(), "checks": [
+            {"name": "server", "conclusion": "failure", "url": "https://gh/run/1"}, {"name": "web", "conclusion": "timed_out"}]}, **extra}
+
+    def finish_fix(self, token):
+        self.git_commit("fix(K-1): 검증 지적 수정")
+        self.patch_ctx(pendingFix=None)
+        return self.end(token, status="completed")
+
+    def test_ci_failure_is_fixed_once_and_answered(self):
+        self.pr_fix()
+        self.fix_file(self.ci(unknown="무시한다"))
+        sha, out = self.head(), self.begin()
+        self.assertEqual((out["args"]["fixItems"], out["args"]["fixAttempts"]),
+                         (["CI 검사 실패: server (failure), web (timed_out) — 로컬에서 재현해 고친다 (요청: https://gh/run/1)"], 0))
+        self.finish_fix(out["token"])
+        self.assertEqual([i for i, _ in FakeGate.replies], [f"ci:{sha}"])
+        again = self.begin()
+        self.assertEqual((again["args"]["fixItems"], again["notes"], len(FakeGate.replies)), ([], [], 1))
+
+    def test_interrupted_ci_fix_continues_without_the_file(self):
+        self.pr_fix()
+        path = self.fix_file(self.ci())
+        first = self.begin()
+        self.end(first["token"], status="aborted")
+        path.unlink()
+        with mock.patch.dict(os.environ):
+            del os.environ["GREENLIGHT_FIX_FILE"]
+            self.assertEqual(self.begin()["args"]["fixItems"], first["args"]["fixItems"])
+
+    def test_ci_failure_of_an_older_commit_is_noted_only(self):
+        self.pr_fix()
+        self.fix_file(self.ci())
+        self.git_commit("그 뒤 커밋")
+        out = self.begin()
+        self.assertEqual(out["args"]["fixItems"], [])
+        self.assertIn("새 커밋이 있다", " ".join(out["notes"]))
+        self.assertNotIn("prFixes", self.ctx())
+
+    def test_ci_failure_of_an_unknown_commit_is_still_fixed(self):
+        self.pr_fix()
+        self.fix_file(self.ci("a" * 40))
+        self.assertEqual(len(self.begin()["args"]["fixItems"]), 1)
+
+    def test_review_is_requested_by_number_and_fixed_once(self):
+        self.pr_fix()
+        FakeGate.reviews = {60: {"id": "v60", "url": "https://gh/v60", "thread": None, "items": ["전체 의견", "a.ts:3 — 줄"]}}
+        self.addCleanup(setattr, FakeGate, "reviews", {})
+        self.fix_file({"version": 1, "reviews": [{"id": 60}, {"id": 60}]})
+        out = self.begin()
+        self.assertEqual(out["args"]["fixItems"], ["전체 의견 (요청: https://gh/v60)", "a.ts:3 — 줄 (요청: https://gh/v60)"])
+        self.finish_fix(out["token"])
+        self.assertEqual((self.begin()["args"]["fixItems"], [i for i, _ in FakeGate.replies]), ([], ["v60"]))
+
+    def test_unreadable_review_is_retryable(self):
+        self.pr_fix(broken=True)
+        self.fix_file({"version": 1, "reviews": [{"id": 60}]})
+        out = self.begin()
+        self.assertEqual((out["result"]["status"], out["result"]["retryable"]), ("aborted", True))
+
+    def test_bad_fix_file_aborts_without_retry(self):
+        self.pr_fix()
+        path = self.fix_file("{}")
+        sha = "a" * 40
+        bad = ["", "[]", "{}", {"version": 2}, {"version": "1"}, {"version": True}, {"version": 1, "ci": []}, {"version": 1, "reviews": {}},
+               {"version": 1, "ci": {"headSha": "abc1234", "checks": [{"name": "x"}]}}, {"version": 1, "ci": {"headSha": sha, "checks": []}},
+               {"version": 1, "ci": {"headSha": sha, "checks": [{"url": "u"}]}}, {"version": 1, "reviews": [{"id": "60"}]}, {"version": 1, "reviews": [60]}]
+        for data in [*bad, None]:
+            with self.subTest(data=data):
+                if data is None:
+                    path.unlink()
+                else:
+                    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+                r = self.begin()["result"]
+                self.assertEqual((r["status"], r["retryable"]), ("aborted", False))
+                self.assertIn("GREENLIGHT_FIX_FILE", r["reason"])
+                self.assertFalse(m.lock_path(self.root).exists())
+
+    def test_fix_file_waits_until_implementation(self):
+        self.pr_fix()
+        self.write()
+        self.fix_file(self.ci())
+        out = self.begin()
+        self.assertEqual(out["args"]["fixItems"], [])
+        self.assertIn("구현이 아직", " ".join(out["notes"]))
+        self.assertNotIn("prFixes", self.ctx())
+        self.write(completedSteps=["start", "approach", "test-write", "impl"])
+        self.assertEqual(len(self.begin(force=True)["args"]["fixItems"]), 1)
 
     def test_unreadable_result_is_aborted_and_releases(self):
         token = self.begin(pid=os.getpid())["token"]

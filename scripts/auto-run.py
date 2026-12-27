@@ -16,6 +16,8 @@ begin: 실행 잠금을 잡고 Jira 답을 반영한 뒤 실행할 수 있는지
     --fix는 context `pendingFix`에 남아, 중간에 멈춰도 다음 begin이 수정부터 이어 간다.
     구현이 끝난 작업이면 Jira와 PR의 `FIX <고칠 것>` 코멘트도 읽어 같은 길로 넘긴다(형식·인정 범위는 pms-cli.py, sdlc-gate.py).
     처리한 요청에는 end가 답글을 달고 context `prFixes`에 남긴다. PR을 읽지 못하면 실행하지 않는다(retryable).
+    GREENLIGHT_FIX_FILE=<JSON 절대 경로>면 외부 실행기가 적은 CI 실패와 변경 요청 리뷰도 같은 길로 넘긴다
+    (형식은 docs/run-log/README.md "고칠 내용 넘기기"). 파일이 없거나 형식이 틀리면 aborted(retryable: false)로 끝난다.
 
 end: 테스트 이견(test_dispute)과 결정 요청(awaiting_decision), 검증 미통과로 끝난 결과(scope_shortfall·fix_exhausted·fix_unconverged),
     통과했지만 경고가 남은 결과(completed + context `verifyResult.warnings`)를 질문으로 바꾸고, 답할 사람이 세션에 없는 질문을
@@ -80,6 +82,10 @@ WARNING_OPTIONS = [
 
 class RunError(Exception):
     pass
+
+
+class FixFileError(RunError):
+    """GREENLIGHT_FIX_FILE이 잘못됐다 — 다시 실행해도 같으므로 재시도하지 않는다."""
 
 
 def _load(name: str):
@@ -376,23 +382,71 @@ def jira_fixes(key: str, ctx_file: Path, notes: list[str]) -> list[dict]:
     return out["fixes"]
 
 
+def read_fix_file() -> dict:
+    """외부 실행기가 GREENLIGHT_FIX_FILE로 넘긴 고칠 내용 {ci, reviews: [번호]}. 환경 변수가 없으면 빈 값. 모르는 필드는 무시한다."""
+    path = os.environ.get("GREENLIGHT_FIX_FILE")
+    if not path:
+        return {"ci": None, "reviews": []}
+
+    def need(ok: bool, what: str) -> None:
+        if not ok:
+            raise FixFileError(f"GREENLIGHT_FIX_FILE이 잘못됐다 — {what} ({path})")
+
+    need(os.path.isabs(path), "절대 경로가 아니다")
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        need(False, f"읽지 못했다: {e}")
+    need(isinstance(data, dict), "JSON 객체가 아니다")
+    need(type(data.get("version")) is int and data["version"] == 1, f"모르는 version: {data.get('version')}")
+    ci, reviews = data.get("ci"), data.get("reviews")
+    if ci is not None:
+        need(isinstance(ci, dict) and bool(re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", str(ci.get("headSha")))), "ci.headSha가 전체 SHA가 아니다")
+        checks = ci.get("checks")
+        need(isinstance(checks, list) and bool(checks) and all(isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"].strip() for c in checks),
+             "ci.checks에 name이 있는 검사가 없다")
+    need(reviews is None or isinstance(reviews, list) and all(isinstance(r, dict) and type(r.get("id")) is int for r in reviews),
+         "reviews[].id가 숫자가 아니다")
+    return {"ci": ci, "reviews": list(dict.fromkeys(r["id"] for r in reviews or []))}
+
+
+def ci_fix(ci: dict, root: Path, pr: dict | None, notes: list[str]) -> list[dict]:
+    """CI 실패 → 요청 하나. 검사가 실패한 뒤 새 커밋이 있으면 그 결과는 낡았으므로 반영하지 않는다."""
+    sha = ci["headSha"].lower()
+    if sha != _git(root, "rev-parse", "HEAD") and _gitp(root, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0:
+        notes.append(f"반영하지 않은 CI 실패: {sha[:7]} 뒤에 새 커밋이 있다")
+        return []
+    names = ", ".join(" ".join(c["name"].split()) + (f" ({c['conclusion']})" if c.get("conclusion") else "") for c in ci["checks"])
+    url = next((c["url"] for c in ci["checks"] if c.get("url")), None) or (pr or {}).get("url") or f"커밋 {sha[:7]}"
+    return [{"id": f"ci:{sha}", "url": url, "thread": None, "items": [f"CI 검사 실패: {names} — 로컬에서 재현해 고친다"]}]
+
+
 def collect_fixes(key: str, ctx_file: Path, root: Path, notes: list[str]) -> list[str]:
-    """Jira와 PR의 새 수정 요청을 context `prFixes`에 적고 고칠 것을 돌려준다. Jira 요청의 id는 `j`로 시작한다."""
+    """Jira와 PR, 외부 실행기의 새 수정 요청을 context `prFixes`에 적고 고칠 것을 돌려준다. Jira 요청의 id는 `j`로 시작한다."""
+    given = read_fix_file()
     ctx = read_ctx(ctx_file)
     if "impl" not in (ctx.get("completedSteps") or []):
+        if given["ci"] or given["reviews"]:
+            notes.append("GREENLIGHT_FIX_FILE의 요청을 반영하지 않았다: 구현이 아직 끝나지 않았다")
         return []
+    known = ctx.get("prFixes") or []
+    seen = {k["id"] for k in known}
+    reviews = [n for n in given["reviews"] if f"v{n}" not in seen]
     todo = jira_fixes(key, ctx_file, notes)
     pr = None
     if _git(root, "remote"):   # 원격이 없으면 PR도 없다
         gate = _load("sdlc-gate.py")
         pr = _pr(gate, ctx, key)
     if pr:
-        mine, ignored = gate.fix_requests(root, ctx, pr)
+        mine, ignored = gate.fix_requests(root, ctx, pr, **({"reviews": reviews} if reviews else {}))
         todo += mine
-        notes += [f"반영하지 않은 수정 요청: @{i['author']}는 작업 담당자나 코드 오너가 아니다 ({i['url']})" for i in ignored]
-    known = ctx.get("prFixes") or []
+        notes += [f"반영하지 않은 수정 요청: {i.get('reason') or '@' + i['author'] + '는 작업 담당자나 코드 오너가 아니다'} ({i['url']})" for i in ignored]
+    elif reviews:
+        notes.append(f"반영하지 않은 수정 요청: 열린 PR이 없다 (리뷰 {', '.join(map(str, reviews))})")
+    if given["ci"] and f"ci:{given['ci']['headSha'].lower()}" not in seen:
+        todo += ci_fix(given["ci"], root, pr, notes)
     new = [{**f, "pr": pr["number"] if pr else None, "head": _git(root, "rev-parse", "HEAD")}
-           for f in todo if f["id"] not in {k["id"] for k in known}]
+           for f in todo if f["id"] not in seen]
     if not new:
         return []
     items = [f"{i} (요청: {f['url']})" for f in new for i in f["items"]]
@@ -490,6 +544,8 @@ def begin(key: str, ctx_file: Path, opt: dict) -> dict:
         settle_fixes(key, ctx_file, root, None, notes)
         try:
             collect_fixes(key, ctx_file, root, notes)
+        except FixFileError as e:
+            return stop("aborted", retryable=False, reason=str(e))
         except Exception as e:   # 읽지 못한 채 진행하면 요청을 남겨 두고 완료로 끝난다
             return stop("aborted", retryable=True, reason=f"수정 요청을 읽지 못했다: {e}")
         ctx = read_ctx(ctx_file)

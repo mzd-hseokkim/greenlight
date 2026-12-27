@@ -73,6 +73,35 @@ class FixRequestTest(unittest.TestCase):
                                     [("dev", "수정했습니다\n\n요청: https://gh/pull/7#discussion_r50\n" + m.FIX_DONE)])
         self.assertEqual([f["id"] for f in todo], ["v60"])
 
+    def run_reviews(self, ids, ctx=None, comments=(), **review):
+        view = {"number": 7, "author": {"login": "dev"}, "reviews": [], "comments": list(comments)}
+        row = lambda n, **kw: {"id": n, "body": "", "path": None, "line": None, "url": f"https://gh/pull/7#pullrequestreview-{n}",
+                               "author": "Owner", "replyTo": None, "state": "CHANGES_REQUESTED", "reviewId": None, **kw}
+        line = lambda n, body, no, rid: row(n, body=body, path="a.ts", line=no, url=f"https://gh/pull/7#discussion_r{n}", state=None, reviewId=rid)
+        api = {"reviews": [row(60, **{"body": "전체\n의견", **review}), row(61, body="승인", state="APPROVED"), row(62, body="남", author="stranger"), row(63)],
+               "comments": [line(50, "이름을\n바꾼다", 3, 60), line(51, "FIX 줄 요청", 4, 60), line(52, "파일 전체", None, 60), line(53, "다른 리뷰", 5, 61)]}
+        with mock.patch.object(m, "_pr_api", lambda n, what: api[what]), mock.patch.object(m, "current_login", lambda: "dev"), \
+                mock.patch.object(m, "base_agents", lambda r, c: (AGENTS, [])), mock.patch.object(m, "base_codeowners", lambda r, c: ["owner"]):
+            todo, ignored = m.fix_requests(".", ctx or {}, view, ids)
+            return {f["id"]: f["items"] for f in todo}, ignored
+
+    def test_given_review_is_read_without_fix_lines(self):
+        whole = ["전체 의견", "a.ts:3 — 이름을 바꾼다", "a.ts — 파일 전체"]
+        self.assertEqual(self.run_reviews([]), ({"r51": ["a.ts:4 — 줄 요청"]}, []))
+        self.assertEqual(self.run_reviews([60]), ({"r51": ["a.ts:4 — 줄 요청"], "v60": whole}, []))
+        # 본문에 FIX가 있어도 한 요청이다
+        self.assertEqual(self.run_reviews([60], body="FIX 전체 의견")[0]["v60"], ["FIX 전체 의견", *whole[1:]])
+
+    def test_given_review_is_ignored_with_a_reason(self):
+        todo, ignored = self.run_reviews([61, 62, 63, 99])
+        self.assertEqual(list(todo), ["r51"])
+        self.assertEqual([i.get("reason") for i in ignored], ["변경 요청 상태가 아니다 (APPROVED)", "본문과 줄 코멘트가 없다", "이 PR의 리뷰가 아니다", None])
+        self.assertEqual(ignored[-1]["author"], "stranger")
+
+    def test_given_review_already_answered_is_skipped(self):
+        reply = {"author": {"login": "dev"}, "body": "요청: https://gh/pull/7#pullrequestreview-60\n" + m.FIX_DONE, "createdAt": "1", "url": "https://gh/pull/7#issuecomment-9"}
+        self.assertEqual(self.run_reviews([60], comments=[reply]), ({"r51": ["a.ts:4 — 줄 요청"]}, []))
+
     def test_codeowners_come_from_base(self):
         with tempfile.TemporaryDirectory() as d:
             git(d, "init", "-q", "-b", "main")
