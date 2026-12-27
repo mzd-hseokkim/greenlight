@@ -1,6 +1,6 @@
 ---
 name: greenlight-loop
-description: "Drain the initialized Jira task queue in passes around human gates — prep (confirm levels), refine (harvest questions before execution), plan (L2/L3 artifacts → approval wait), build (test-write → impl → verify), sync (PR state → Jira, restack). Triggers: greenlight loop; 루프 실행, 큐 소진."
+description: "Drain the initialized issue queue (Jira or Easy Redmine) in passes around human gates — prep (confirm levels), refine (harvest questions before execution), plan (L2/L3 artifacts → approval wait), build (test-write → impl → verify), sync (PR state → issue, restack). Triggers: greenlight loop; 루프 실행, 큐 소진."
 user-invocable: false
 argument-hint: "[prep|refine|plan|build|sync]"
 allowed-tools:

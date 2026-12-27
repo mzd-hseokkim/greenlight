@@ -1,6 +1,6 @@
 ---
 name: greenlight-init
-description: "Fetch assigned high-priority Jira tasks and set up git worktrees for each (count, issue key, or natural language). Triggers: greenlight init, init sprint, setup tasks; 작업 환경 세팅, 스프린트 초기화, 할당된 작업 가져와."
+description: "Fetch assigned high-priority issues (Jira or Easy Redmine) and set up git worktrees for each (count, issue key, or natural language). Triggers: greenlight init, init sprint, setup tasks; 작업 환경 세팅, 스프린트 초기화, 할당된 작업 가져와."
 user-invocable: false
 argument-hint: "[count | ISSUE-KEY | 자연어설명]"
 allowed-tools:

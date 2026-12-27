@@ -1,6 +1,6 @@
 ---
 name: greenlight-auto
-description: "Auto-run a Jira task up to the next human gate — L2/L3 stop at plan approval when the approver is someone else, then test-write → impl → verify stops at 'ready for review'. Triggers: greenlight auto, auto run; 자동 실행, 전체 워크플로 자동."
+description: "Auto-run an issue (Jira or Easy Redmine) up to the next human gate — L2/L3 stop at plan approval when the approver is someone else, then test-write → impl → verify stops at 'ready for review'. Triggers: greenlight auto, auto run; 자동 실행, 전체 워크플로 자동."
 user-invocable: false
 argument-hint: "<TASK-ID> [--no-ask] [--stop-after approach]"
 allowed-tools:

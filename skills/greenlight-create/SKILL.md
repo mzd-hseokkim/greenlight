@@ -1,6 +1,6 @@
 ---
 name: greenlight-create
-description: "Interactively create a new Jira issue (and optional sub-tasks) from conversation context — gathers details via dialog and creates in Jira. Triggers: greenlight create, create task, new task; Jira 이슈 만들어, 태스크 등록, 이슈 생성."
+description: "Interactively create a new issue (Jira or Easy Redmine) and optional sub-tasks from conversation context — gathers details via dialog. Triggers: greenlight create, create task, new task; 이슈 만들어, 일감 만들어, 태스크 등록, 이슈 생성."
 user-invocable: false
 argument-hint: "[초기 힌트 / 자연어 설명]"
 allowed-tools:

@@ -1,6 +1,6 @@
 ---
 name: greenlight-pr
-description: "Regenerate the standard PR body for a Jira task and sync PR state to Jira (draft → review requested → In Review). Triggers: greenlight pr, PR 본문, PR 상태; PR 만들어, PR 갱신."
+description: "Regenerate the standard PR body for an issue (Jira or Easy Redmine) and sync PR state to it (draft → review requested → In Review). Triggers: greenlight pr, PR 본문, PR 상태; PR 만들어, PR 갱신."
 user-invocable: false
 argument-hint: "<TASK-ID>"
 allowed-tools:
