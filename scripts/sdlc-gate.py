@@ -454,18 +454,35 @@ def parse_fixes(body: str) -> list[str]:
 def _pr_api(number: int, what: str) -> list[dict]:
     """PR의 코드 줄 코멘트(comments)나 리뷰(reviews). `gh pr view`는 리뷰의 URL을 주지 않아 API로 읽는다."""
     p = _gh(["api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{number}/{what}?per_page=100", "--jq",
-             ".[] | {id, body, path, line: (.line // .original_line), url: .html_url, author: .user.login, replyTo: .in_reply_to_id}"])
+             ".[] | {id, body, path, line: (.line // .original_line), url: .html_url, author: .user.login, replyTo: .in_reply_to_id, "
+             "state, reviewId: .pull_request_review_id}"])
     if p.returncode != 0:
         raise GateError(f"PR {what}를 읽지 못했다: {p.stderr.strip()}")
     return [json.loads(x) for x in p.stdout.splitlines() if x.strip()]
 
 
-def fix_requests(root: Path | str, ctx: dict, pr: dict) -> tuple[list[dict], list[dict]]:
-    """열린 PR의 수정 요청 → (아직 끝나지 않은 요청, 인정하지 않은 요청). 코멘트 하나가 한 항목이다."""
+def _review_items(review: dict, comments: list[dict]) -> tuple[list[str], str | None]:
+    """변경 요청 리뷰의 본문과 줄 코멘트 → (고칠 것, 반영하지 않는 이유). `FIX`를 적은 줄 코멘트는 따로 읽으므로 뺀다."""
+    if review.get("state") != "CHANGES_REQUESTED":
+        return [], f"변경 요청 상태가 아니다 ({review.get('state')})"
+    mine = [c for c in comments if c.get("reviewId") == review["id"]]
+    items = [" ".join((review["body"] or "").split())]
+    items += [f"{c['path']}:{c['line']} — {text}" if c["line"] else f"{c['path']} — {text}"
+              for c in mine if not parse_fixes(c["body"]) and (text := " ".join((c["body"] or "").split()))]
+    items = [i for i in items if i]
+    return items, None if items or mine else "본문과 줄 코멘트가 없다"
+
+
+def fix_requests(root: Path | str, ctx: dict, pr: dict, reviews: list[int] | tuple = ()) -> tuple[list[dict], list[dict]]:
+    """열린 PR의 수정 요청 → (아직 끝나지 않은 요청, 인정하지 않은 요청). 코멘트 하나가 한 항목이다.
+
+    reviews: 외부 실행기가 지정한 리뷰 번호. 변경 요청 상태면 `FIX` 줄이 없어도 본문과 줄 코멘트 전체를 요청으로 읽는다.
+    """
+    line_comments, all_reviews = _pr_api(pr["number"], "comments"), _pr_api(pr["number"], "reviews")
     found = [{"id": f"r{c['id']}", "url": c["url"], "author": (c["author"] or "").lower(), "body": c["body"], "thread": c["replyTo"] or c["id"],
-              "where": f"{c['path']}:{c['line']}" if c["line"] else c["path"]} for c in _pr_api(pr["number"], "comments")]
+              "where": f"{c['path']}:{c['line']}" if c["line"] else c["path"]} for c in line_comments]
     found += [{"id": f"v{c['id']}", "url": c["url"], "author": (c["author"] or "").lower(), "body": c["body"], "thread": None,
-               "where": None} for c in _pr_api(pr["number"], "reviews")]
+               "where": None} for c in all_reviews]
     for e in _entries(pr):
         m = re.search(r"#issuecomment-(\d+)$", e["url"])
         if m:
@@ -479,9 +496,17 @@ def fix_requests(root: Path | str, ctx: dict, pr: dict) -> tuple[list[dict], lis
     agents_md = base_agents(root, ctx)[0]
     allowed = {current_login(), ((pr.get("author") or {}).get("login") or "").lower(), *base_codeowners(root, ctx),
                *(x for v in parse_approver_table(agents_md).values() for x in v)} - {""}
-    todo, ignored = [], []
+    todo, ignored, asked = [], [], {}
+    for n in reviews:
+        if f"v{n}" in done:
+            continue
+        review = next((r for r in all_reviews if r["id"] == n), None)
+        items, reason = _review_items(review, line_comments) if review else ([], "이 PR의 리뷰가 아니다")
+        if reason:
+            ignored.append({"author": "", "url": review["url"] if review else f"리뷰 {n}", "reason": reason})
+        asked[f"v{n}"] = items
     for c in found:
-        texts = [] if c["id"] in done or FIX_DONE in (c["body"] or "") else parse_fixes(c["body"])
+        texts = [] if c["id"] in done or FIX_DONE in (c["body"] or "") else asked.get(c["id"]) or parse_fixes(c["body"])
         if not texts:
             continue
         if c["author"] not in allowed:

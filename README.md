@@ -505,6 +505,8 @@ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude -p "/greenlight loop"
 
 사람이 세션에 없는 실행이면 `GREENLIGHT_HEADLESS=1`도 줍니다. `auto`가 묻지 않고, 사람이 답할 질문은 이슈 코멘트로 남긴 뒤 끝납니다. 외부 실행기가 읽을 결과 필드와 재개 신호는 `docs/run-log/README.md` "외부 실행기 계약"에 있습니다.
 
+CI가 실패했거나 리뷰어가 변경을 요청해 다시 돌릴 때는 `GREENLIGHT_FIX_FILE=<JSON 파일의 절대 경로>`로 고칠 내용을 넘깁니다. `auto`가 그 내용을 고치고 재검증합니다. 파일 형식은 같은 문서 "고칠 내용 넘기기"에 있습니다.
+
 ```bash
 GREENLIGHT_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude -p "/greenlight auto PROJ-123"
 ```

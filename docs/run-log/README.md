@@ -76,6 +76,7 @@ docs/run-log/
 | 재개 신호 — 답 | `python3 scripts/pms-cli.py answers pull <KEY> --ctx <worktree>/.greenlight-context.json` 출력의 `all_answered`가 `true` |
 | 재개 신호 — 승인 | worktree에서 `python3 scripts/sdlc-gate.py check <KEY> <intent\|spec\|plan>`의 exit code 0. L2의 `spec·plan`은 `plan`만 확인한다 |
 | 재개 신호 — 수정 요청 | worktree에서 `python3 scripts/sdlc-gate.py pr-state <KEY>` 출력의 `fixRequests`가 1 이상 (Jira 이슈 코멘트와 PR의 `FIX`를 합친 수) |
+| 고칠 내용 넘기기 | 환경 변수 `GREENLIGHT_FIX_FILE=<JSON 파일의 절대 경로>`로 CI 실패와 변경 요청 리뷰를 넘긴다. 아래 "고칠 내용 넘기기" 참고 (v1.4.0) |
 | 재개 | 같은 명령을 다시 실행한다. 멈춘 단계부터 이어 간다 |
 
 | `status` | 다음 행동 |
@@ -90,6 +91,28 @@ docs/run-log/
 | 줄이 없음 | `claude` 출력의 `terminal_reason`이 `api_error`이고 사용량 한도·네트워크·서버 오류면 `retryable`인 `aborted`와 같다. 한도는 `result`에 적힌 시각(`resets …`) 뒤에 다시 실행한다. 비용이 0인 실패는 횟수에 넣지 않는다 |
 | `handed_over` | 검증 미통과 질문에 작업 담당자가 직접 보겠다고 답했다. 자동 재시도하지 않는다. 사람이 고쳐 커밋하거나 `FIX`를 남긴 뒤 다시 실행하면 이어 간다 |
 | 그 밖의 `aborted` | 사람 확인. 자동 재시도하지 않는다 |
+
+#### 고칠 내용 넘기기
+
+`GREENLIGHT_FIX_FILE`이 가리키는 파일은 실행기가 worktree 밖에 만들고 지운다. 플러그인은 읽기만 하며, 실행이 끝날 때까지 파일이 있어야 한다.
+
+```json
+{
+  "version": 1,
+  "ci": {
+    "headSha": "<검사가 실패한 커밋의 전체 SHA>",
+    "checks": [{"name": "server", "conclusion": "failure", "url": "https://github.com/..."}]
+  },
+  "reviews": [{"id": 1234567890}]
+}
+```
+
+- `ci`와 `reviews`는 각각 생략할 수 있다. `checks[]`에서는 `name`만 필수다. 모르는 필드는 무시한다.
+- `ci`는 요청 하나로 묶는다. `headSha` 뒤에 새 커밋이 있으면 반영하지 않는다. CI 로그는 읽지 않고 로컬에서 재현한다.
+- `reviews[].id`는 GitHub 리뷰 번호(`#pullrequestreview-<id>`의 숫자)다. 그 PR의 리뷰이고 `CHANGES_REQUESTED`일 때 본문과 줄 코멘트를 GitHub에서 읽어 반영한다. 작성자 인정 범위는 PR의 `FIX`와 같다(작업 담당자, 승인자 표, CODEOWNERS의 개인 계정).
+- 같은 커밋의 CI 실패와 같은 리뷰는 한 번만 고친다. 고친 뒤 PR에 답글을 남긴다.
+- 구현이 끝나기 전이면 반영하지 않는다. 구현이 끝난 뒤 같은 파일로 다시 실행하면 반영한다.
+- 파일이 없거나 형식이 틀리면 `aborted`(`retryable: false`)로, GitHub에서 리뷰를 읽지 못하면 `aborted`(`retryable: true`)로 끝난다.
 
 ### greenlight-auto --json
 
