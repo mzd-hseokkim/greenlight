@@ -1,6 +1,6 @@
 ---
 name: greenlight-report
-description: "Generate a status report of assigned Jira issues — breakdown by status, blockers, Scrum/Kanban support. Triggers: greenlight report, status report; 현황 리포트, 진행 상황."
+description: "Generate a status report of assigned issues (Jira or Easy Redmine) — breakdown by status, blockers, Scrum/Kanban support. Triggers: greenlight report, status report; 현황 리포트, 진행 상황."
 user-invocable: false
 allowed-tools:
   - Read

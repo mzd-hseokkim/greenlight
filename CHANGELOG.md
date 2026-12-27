@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-27
+
+### Changed
+- 스킬 설명이 Jira만 가리키던 것을 Jira와 Easy Redmine 둘 다로 고쳤다. `setup`은 "Easy Redmine 설정", "레드마인 연결"로, `create`는 "일감 만들어"로도 찾는다. 대시보드는 Jira만 지원하므로 그대로다. 동작은 바뀌지 않는다.
+
 ## [1.3.0] - 2026-12-27
 
 ### Added

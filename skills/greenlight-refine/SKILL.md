@@ -1,6 +1,6 @@
 ---
 name: greenlight-refine
-description: "Harvest the questions only a human can answer for L2/L3 issues before execution — reads the issue, attachments and requirement docs, records questions, asks them in one batch (session) or as a Jira comment, and pulls Jira answers. Writes no artifacts. Triggers: greenlight refine; 사전 질문, 질문 미리 받기, 실행 전 질문."
+description: "Harvest the questions only a human can answer for L2/L3 issues (Jira or Easy Redmine) before execution — reads the issue, attachments and requirement docs, records questions, asks them in one batch (session) or as an issue comment, and pulls the answers. Writes no artifacts. Triggers: greenlight refine; 사전 질문, 질문 미리 받기, 실행 전 질문."
 user-invocable: false
 argument-hint: "[TASK-ID...] [--pull]"
 allowed-tools:

@@ -1,6 +1,6 @@
 ---
 name: greenlight-setup
-description: "Interactive setup wizard — Jira credentials for this workspace (pms-cli) and optional MCP registration. Triggers: jira setup, setup jira; Jira 설정, 자격증명 설정."
+description: "Interactive setup wizard — connect this workspace to Jira or Easy Redmine (pms-cli) and optional MCP registration. Triggers: jira setup, setup jira; Jira 설정, Easy Redmine 설정, 레드마인 연결, 자격증명 설정."
 user-invocable: false
 argument-hint: "[--mcp]"
 allowed-tools:

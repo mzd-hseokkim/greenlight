@@ -1,6 +1,6 @@
 ---
 name: greenlight-clean
-description: "Clean up git worktrees and branches for completed Jira tasks. Triggers: greenlight clean, remove worktree; 워크트리 정리, 브랜치 정리."
+description: "Clean up git worktrees and branches for completed issues (Jira or Easy Redmine). Triggers: greenlight clean, remove worktree; 워크트리 정리, 브랜치 정리."
 user-invocable: false
 argument-hint: "<TASK-ID> [TASK-ID ...] | --all | --list"
 allowed-tools:

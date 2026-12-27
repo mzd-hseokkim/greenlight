@@ -1,6 +1,6 @@
 ---
 name: greenlight-done
-description: "Complete a Jira task after its PR is merged — confirms the merge on GitHub, posts the merge commit, and transitions the issue to Done. Triggers: greenlight done, complete task; 작업 완료, 태스크 완료."
+description: "Complete an issue (Jira or Easy Redmine) after its PR is merged — confirms the merge on GitHub, posts the merge commit, and transitions the issue to Done. Triggers: greenlight done, complete task; 작업 완료, 태스크 완료."
 user-invocable: false
 argument-hint: "<TASK-ID>"
 allowed-tools:

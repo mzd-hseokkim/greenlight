@@ -1,6 +1,6 @@
 ---
 name: greenlight-start
-description: "Start working on a Jira task — creates a feature branch or worktree, confirms the SDLC level (L1/L2/L3), and transitions the issue to In Progress. Triggers: greenlight start, start task; 작업 시작, 태스크 시작."
+description: "Start working on an issue (Jira or Easy Redmine) — creates a feature branch or worktree, confirms the SDLC level (L1/L2/L3), and transitions the issue to In Progress. Triggers: greenlight start, start task; 작업 시작, 태스크 시작."
 user-invocable: false
 argument-hint: "<TASK-ID>"
 allowed-tools:

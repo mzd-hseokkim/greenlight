@@ -5,9 +5,9 @@ description: |
   Judges each acceptance criterion against the diff with evidence,
   runs the project's check command, and reviews code quality.
   Read-only: returns a structured verification — does NOT edit files
-  or post to Jira (caller skill writes evidence and posts).
+  or post to the issue (caller skill writes evidence and posts).
 
-  Use when: verifying a Jira task's changes in a fresh context, so the
+  Use when: verifying an issue's changes in a fresh context, so the
   session that implemented the code does not grade its own work.
 model: opus
 tools:
