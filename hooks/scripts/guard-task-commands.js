@@ -77,7 +77,14 @@ function isCommit(tokens) {
   return t[0] === 'commit';
 }
 
+// 본인 승인을 정하는 값은 외부 실행기만 준다. 에이전트가 명령 안에서 정하면 자기 계획을 승인하게 된다.
+const setsOperator = (tokens) => tokens.some((a) => /^(?:\$env:)?GREENLIGHT_OPERATOR(?:=|$)/i.test(a))
+  && (/^[A-Za-z_]\w*=/.test(tokens[0]) || /^\$env:/i.test(tokens[0]) || /^(export|env|declare|typeset|set|setx|unset|read)$/.test(tokens[0]));
+
 function judge(tokens) {
+  if (setsOperator(tokens)) {
+    return ['operator-env', 'GREENLIGHT_OPERATOR는 외부 실행기가 정한다. 에이전트가 바꾸지 않는다. 승인이 필요하면 승인자를 기다린다.'];
+  }
   let t = tokens.slice();
   while (/^[A-Za-z_]\w*=/.test(t[0] || '')) t.shift(); // VAR=x git …
 
@@ -236,7 +243,7 @@ function main() {
   const tool = input.tool_name || '';
   if (tool !== 'Bash' && tool !== 'PowerShell') return;
   const command = (input.tool_input && input.tool_input.command) || '';
-  if (!/\b(git|gh)\b/.test(command)) return;
+  if (!/\b(git|gh|GREENLIGHT_OPERATOR)\b/i.test(command)) return;
 
   const task = activeTask(input.cwd || process.cwd());
   if (!task) return;

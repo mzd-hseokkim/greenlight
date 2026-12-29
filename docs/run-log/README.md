@@ -76,6 +76,7 @@ docs/run-log/
 | 재개 신호 — 답 | `python3 scripts/pms-cli.py answers pull <KEY> --ctx <worktree>/.greenlight-context.json` 출력의 `all_answered`가 `true` |
 | 재개 신호 — 승인 | worktree에서 `python3 scripts/sdlc-gate.py check <KEY> <intent\|spec\|plan>`의 exit code 0. L2의 `spec·plan`은 `plan`만 확인한다 |
 | 재개 신호 — 수정 요청 | worktree에서 `python3 scripts/sdlc-gate.py pr-state <KEY>` 출력의 `fixRequests`가 1 이상 (Jira 이슈 코멘트와 PR의 `FIX`를 합친 수) |
+| 실행시킨 사람 | 환경 변수 `GREENLIGHT_OPERATOR=<GitHub 로그인>`이 있으면 본인 승인을 `gh` 계정 대신 이 사람으로 판정한다. 실행기는 직접 확인한 로그인만 넘기고, 모르면 주지 않는다. 답과 `FIX`의 작성자 확인에는 쓰지 않는다 (v1.5.0) |
 | 고칠 내용 넘기기 | 환경 변수 `GREENLIGHT_FIX_FILE=<JSON 파일의 절대 경로>`로 CI 실패와 변경 요청 리뷰를 넘긴다. 아래 "고칠 내용 넘기기" 참고 (v1.4.0) |
 | 재개 | 같은 명령을 다시 실행한다. 멈춘 단계부터 이어 간다 |
 
