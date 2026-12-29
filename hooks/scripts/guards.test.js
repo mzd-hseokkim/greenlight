@@ -176,6 +176,16 @@ function taskdir(ctx = { taskId: 'K-1', completedSteps: ['init', 'start'] }) {
 }
 const cmd = (command, d) => run('guard-task-commands.js', bash(command, d));
 
+test('GREENLIGHT_OPERATOR는 에이전트가 정하지 못한다', () => {
+  const d = taskdir({ taskId: 'K-1', completedSteps: ['start'] });
+  for (const c of ['GREENLIGHT_OPERATOR=boss python3 sdlc-gate.py check K-1 plan', 'export GREENLIGHT_OPERATOR=boss',
+    'cd x && env GREENLIGHT_OPERATOR=boss claude -p hi', 'A=1 GREENLIGHT_OPERATOR="boss" python3 g.py',
+    'unset GREENLIGHT_OPERATOR', '$env:GREENLIGHT_OPERATOR="boss"']) assert.equal(cmd(c, d), 'deny', c);
+  for (const c of ['grep -rn GREENLIGHT_OPERATOR docs', 'echo $GREENLIGHT_OPERATOR', 'python3 sdlc-gate.py check K-1 plan']) {
+    assert.equal(cmd(c, d), 'allow', c);
+  }
+});
+
 test('C1: 전부 올리는 add·commit → deny', () => {
   const d = taskdir();
   for (const c of ['git add -A', 'git add --all', 'git add .', 'git add -u', 'git add -Av', 'git -C sub add .',

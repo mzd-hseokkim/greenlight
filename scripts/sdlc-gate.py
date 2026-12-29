@@ -42,8 +42,8 @@ check 판정 — 아래를 모두 만족하는 코멘트가 하나라도 있으�
     출력에 `mode: "self"`가 붙는다. 승인자가 작업을 실행하는 본인이면 승인 코멘트는 형식일 뿐이라,
     사람의 판단은 질문의 답(approach Step 2.5)으로 받는다. 답 없는 질문이 있으면 exit 1과 `openQuestions`.
 
-    무인 실행도 같다. 작업 담당자가 자기 계정으로 돌린다고 보기 때문이다. 에이전트 전용 계정으로 돌리면
-    그 계정이 자기 계획을 승인하게 되므로, 계정을 나누려면 이 규칙부터 바꿔야 한다.
+    무인 실행도 같다. 작업 담당자가 자기 계정으로 돌린다고 보기 때문이다. 외부 실행기가 에이전트 전용 계정으로 돌리면
+    실행시킨 사람의 GitHub 로그인을 환경 변수 GREENLIGHT_OPERATOR로 넘긴다(v1.5.0). 있으면 gh 계정 대신 그 사람으로 판정한다.
 
 답의 출처 (v0.94.0): context `questions`의 답이 Jira에서 왔으면(source jira·delegated) 그 코멘트를 다시 읽어
     작성자와 고른 선택지를 대조한다. spec "결정 사항"의 Jira 코멘트 URL도 있는지와 작성자를 본다. 어긋나면 exit 1.
@@ -139,6 +139,14 @@ def current_login() -> str:
     except FileNotFoundError:
         return ""
     return p.stdout.strip().lower() if p.returncode == 0 else ""
+
+
+def operator_login() -> str:
+    """작업을 실행시킨 사람. 외부 실행기가 앱 계정으로 돌리면 gh로는 알 수 없어 GREENLIGHT_OPERATOR로 받는다.
+
+    본인 승인 판정에만 쓴다. current_login 대신 쓰면 에이전트의 이슈 계정이 남긴 답까지 이 사람의 답이 된다.
+    """
+    return os.environ.get("GREENLIGHT_OPERATOR", "").strip().lstrip("@").lower() or current_login()
 
 
 def _repo_root() -> Path:
@@ -621,7 +629,7 @@ def check(key: str, artifact: str, level: str | None, risk: bool | None) -> tupl
             return 0, {"ok": True, "artifact": artifact, "level": level, "approver": e["author"],
                        "sha": sha, "at": e["at"], "url": e["url"] or pr.get("url"),
                        "files": files, "warnings": warnings}
-    me = current_login()
+    me = operator_login()
     if me and me in allowed:
         open_q = [q.get("id") for q in ctx.get("questions") or [] if not q.get("answer")]
         uncommitted = [f for f in files if _git(["cat-file", "-e", f"HEAD:{f}"]).returncode != 0]

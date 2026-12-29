@@ -265,6 +265,26 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.run_check([], me="someone-else")[0], 1)
         self.assertEqual(self.run_check([], me="")[0], 1)
 
+    def test_operator_env_replaces_gh_account(self):
+        def with_operator(value, me, **kw):
+            with mock.patch.dict(os.environ, {"GREENLIGHT_OPERATOR": value}):
+                return self.run_check([], me=me, **kw)
+        # 앱 계정(gh로는 로그인을 모름)으로 돌려도 실행시킨 승인자면 통과한다
+        code, out = with_operator("@Tech-Lee", "", risk=True)
+        self.assertEqual((code, out.get("mode"), out.get("approver")), (0, "self", "tech-lee"))
+        # 실행시킨 사람이 승인자가 아니면 gh 계정이 승인자여도 통과하지 못한다
+        self.assertEqual(with_operator("someone-else", "tech-lee", risk=True)[0], 1)
+        # 비어 있으면 전과 같이 gh 계정으로 본다
+        self.assertEqual(with_operator(" ", "tech-lee", risk=True)[0], 0)
+        self.assertEqual(with_operator("", "", risk=True)[0], 1)
+        # 답 없는 질문이 있으면 멈춘다
+        self.set_questions([{"id": "Q-01", "text": "?"}])
+        self.assertEqual(with_operator("tech-lee", "")[0], 1)
+
+    def test_operator_env_does_not_change_who_answered(self):
+        with mock.patch.dict(os.environ, {"GREENLIGHT_OPERATOR": "tech-lee"}):
+            self.assertEqual(m.current_login(), "")
+
     def test_worker_answers_without_being_listed(self):
         url = "https://x.atlassian.net/browse/K-1?focusedCommentId=10"
         self.set_questions([{"id": "Q-01", "text": "?", "options": [{"label": "A"}, {"label": "B"}],
