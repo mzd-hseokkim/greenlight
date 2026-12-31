@@ -173,6 +173,7 @@ worktree 작업 트리와 Jira는 건드리지 않는다. 같은 run 안에서 �
 | `awaiting_approval` | 리포트 "plan 승인 대기" |
 | `plan_ready` | build 패스로 넘긴다. 이번 run에 build가 없으면 리포트 "구현 준비됨" |
 | `awaiting_answers` | 리포트 "질문 답변 대기" (격리하지 않는다 — 사람 게이트) |
+| `test_write_needed` | 리포트 "테스트 작성 대기" (격리하지 않는다 — 외부 실행기가 테스트 작성 세션을 띄운다) |
 | `already_running` | 리포트 "실행 중" — 다른 실행이 끝내게 두고 다음 태스크로 간다 (격리하지 않는다) |
 | `completed` | 리포트 "draft 해제 대기". 이미 draft가 풀린 PR이면 "수정 반영됨" |
 | `level_unconfirmed` | 리포트 "등급 확정 대기" |

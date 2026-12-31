@@ -56,7 +56,7 @@ docs/run-log/
 
 | 지표 | 계산 |
 |---|---|
-| 완주율 | 이슈 단위로 센다. 이슈(`taskId`)마다 `kind=auto`의 마지막 줄을 보고, `completed`인 이슈 수를 끝난 이슈 수로 나눈다. 끝난 이슈는 마지막 줄이 `completed`·`handed_over`이거나 `retryable`이 아닌 `aborted`인 이슈다. 마지막 줄이 대기(`awaiting_*`·`level_unconfirmed`·`plan_ready`·`already_running`)이거나 다시 실행하면 되는 중단이면 진행 중으로 보고 분모에서 뺀다 |
+| 완주율 | 이슈 단위로 센다. 이슈(`taskId`)마다 `kind=auto`의 마지막 줄을 보고, `completed`인 이슈 수를 끝난 이슈 수로 나눈다. 끝난 이슈는 마지막 줄이 `completed`·`handed_over`이거나 `retryable`이 아닌 `aborted`인 이슈다. 마지막 줄이 대기(`awaiting_*`·`test_write_needed`·`level_unconfirmed`·`plan_ready`·`already_running`)이거나 다시 실행하면 되는 중단이면 진행 중으로 보고 분모에서 뺀다 |
 | 이슈당 실행 횟수 | 이슈마다 `kind=auto` 줄 수(`already_running` 제외). 사람을 몇 번 기다렸는지 보인다 |
 | 멈춤 사유 분포 | `status`·`awaitingKind`·`stoppedAt`, `aborted`는 `reason` 분류 |
 | 이슈당 질문 수 | `questions.open + questions.answered`의 이슈별 최댓값 |
@@ -78,6 +78,7 @@ docs/run-log/
 | 재개 신호 — 수정 요청 | worktree에서 `python3 scripts/sdlc-gate.py pr-state <KEY>` 출력의 `fixRequests`가 1 이상 (Jira 이슈 코멘트와 PR의 `FIX`를 합친 수) |
 | 실행시킨 사람 | 환경 변수 `GREENLIGHT_OPERATOR=<GitHub 로그인>`이 있으면 본인 승인을 `gh` 계정 대신 이 사람으로 판정한다. 실행기는 직접 확인한 로그인만 넘기고, 모르면 주지 않는다. 답과 `FIX`의 작성자 확인에는 쓰지 않는다 (v1.5.0) |
 | 고칠 내용 넘기기 | 환경 변수 `GREENLIGHT_FIX_FILE=<JSON 파일의 절대 경로>`로 CI 실패와 변경 요청 리뷰를 넘긴다. 아래 "고칠 내용 넘기기" 참고 (v1.4.0) |
+| 테스트 작성 세션 분리 | 환경 변수 `GREENLIGHT_EXTERNAL_TEST_WRITER=1`이면 auto가 테스트 작성 에이전트를 부르지 않고 `test_write_needed`로 끝난다. 실행기가 테스트 작성 세션을 따로 띄운다. 아래 "테스트 작성 세션 분리" 참고 (v1.8.0) |
 | 직접 확인할 것 | worktree `.greenlight-context.json`의 `verifyResult.manualChecks`. 리뷰를 요청하기 전에 사람이 확인할 것을 한 항목 한 줄로 담은 문자열 배열이고, 없으면 `[]`다. 모든 등급에서 검증을 통과하면 기록하며, 이슈 해결이 미확인(`issueResolved`가 `unverified`)이면 첫 항목이 재현 확인이다. 필드가 없으면 v1.6.0 전에 검증한 것이다. run-log에는 넣지 않는다 (v1.6.0) |
 | 재개 | 같은 명령을 다시 실행한다. 멈춘 단계부터 이어 간다 |
 
@@ -86,6 +87,7 @@ docs/run-log/
 | `completed` | 검증을 통과했고 답을 기다리는 경고가 없다. 사람이 draft를 풀어 리뷰를 요청하거나 Jira 코멘트나 PR에 `FIX <고칠 것>`을 남긴다 |
 | `awaiting_answers` | 답 재개 신호를 기다린다. 계획을 바꾸자는 요청, 테스트 작성 세션의 판정 뒤에도 남은 테스트 이견, 검증을 통과하지 못하고 끝난 결과(수정 2회 뒤에도 미통과, 수정 미수렴, 이슈 미해결), 통과했지만 남은 경고도 질문으로 올라온다 |
 | `awaiting_approval` | 승인 재개 신호를 기다린다 |
+| `test_write_needed` | 테스트 작성 세션을 실행한 뒤 auto를 다시 실행한다. 실패도 질문도 아니며 Jira에는 아무것도 올리지 않는다. `GREENLIGHT_EXTERNAL_TEST_WRITER=1`일 때만 나온다 |
 | `level_unconfirmed` | 사람이 세션에서 등급을 확정한다 |
 | `already_running` | 먼저 시작한 실행이 끝나기를 기다린다 |
 | `plan_ready` | `--stop-after approach`로 계획까지만 실행했다. 이어서 구현을 실행한다 |
@@ -116,6 +118,38 @@ docs/run-log/
 - 구현이 끝나기 전이면 반영하지 않는다. 구현이 끝난 뒤 같은 파일로 다시 실행하면 반영한다.
 - 파일이 없거나 형식이 틀리면 `aborted`(`retryable: false`)로, GitHub에서 리뷰를 읽지 못하면 `aborted`(`retryable: true`)로 끝난다.
 
+#### 테스트 작성 세션 분리
+
+테스트를 쓰고 고치는 세션을 실행기가 직접 띄우고 싶을 때 쓴다. auto를 돌릴 때마다 `GREENLIGHT_EXTERNAL_TEST_WRITER=1`을 준다. 값이 `1`이 아니면 auto가 전처럼 테스트 작성 에이전트를 부른다.
+
+순서:
+
+1. auto를 실행한다. 테스트를 쓰거나 고쳐야 하면 `test_write_needed`로 끝나고, worktree context에 `testWriteRequest`가 남는다. 처음 쓰는 테스트면 L2·L3의 계획 승인을 먼저 확인하고, 승인 전이면 `awaiting_approval`로 끝난다.
+2. 실행기가 worktree에서 새 세션을 띄운다: `AGENT_ROLE=test-writer claude -p "/greenlight test-write <KEY>"`. auto에 주던 `GREENLIGHT_HEADLESS`와 `GREENLIGHT_OPERATOR`도 똑같이 준다. auto를 돌릴 때는 `AGENT_ROLE`을 주지 않는다.
+3. 세션이 끝나면 auto를 다시 실행한다. 판정을 멈춘 단계(`impl`·`verify-fix`)에 넘기고 이어 간다. 고치던 항목과 `fixAttempts`는 유지되고, 끝내지 못한 수정은 횟수에 넣지 않는다.
+
+세션이 판정도 질문도 남기지 못하고 끝났으면 auto는 같은 `id`의 요청으로 `test_write_needed`를 다시 준다. 같은 `id`가 3회 이어지면 사람이 확인한다. 세션이 질문을 남겼으면 다음 auto가 `awaiting_answers`로 끝나며 질문을 Jira에 올린다.
+
+`testWriteRequest` 필드(auto가 쓴다. 실행기는 읽기만 한다):
+
+| 필드 | 설명 |
+|---|---|
+| `id` | 요청 번호(`TW-` + 8자리). 내용이 바뀌면 새로 붙는다 |
+| `kind` | `initial`(처음 쓰는 테스트) \| `dispute`(테스트가 틀렸다는 이견) \| `missing-test`(plan·spec이 적어 둔 테스트가 없음) \| `cleanup`(테스트 파일의 린트·타입·안 쓰는 코드 정리. 기대값과 확인하는 동작은 바꾸지 않는다) |
+| `stage` | 멈춘 단계. `test-write`(`initial`만) \| `impl` \| `verify-fix` |
+| `items` | 다룰 것을 한 줄씩 담은 배열. `initial`이면 보통 비어 있다 |
+| `head` | 요청한 때의 커밋. 이 뒤에 테스트를 고친 커밋이 있어야 `fixed`로 기록된다 |
+| `round` | 그 단계에서 몇 번째 판정인지. 1부터 |
+| `requestedAt` | 요청한 시각(UTC) |
+| `questionId` | 사람의 답으로 만든 요청일 때 그 질문의 `id`. 답이 여럿이면 첫 질문 |
+| `result` | 테스트 작성 세션의 판정 `{ruling, commit, reason, changes[]}`. `ruling`은 `fixed`(고쳤다) \| `upheld`(그대로 둔다, `commit`은 `null`) |
+
+- `result`는 테스트 작성 세션이 `context-update.py --test-write-result`로 기록한다. 역할이 `test-writer`가 아니거나, `fixed`인데 `head` 뒤에 테스트 파일을 바꾼 커밋이 없으면 거부된다. 다음 auto가 읽고 요청을 지운다.
+- `initial`은 `result`가 없다. 테스트를 커밋하고 `test-write` 단계를 기록하면 끝난 것이고, 그때 요청도 지워진다.
+- 요청할 때 `verify` 기록이 있으면 지운다. `test-write`와 `impl` 기록은 남는다.
+- 판정 횟수와 마지막 판정은 context `testRulings`에 단계별로 남아 세션이 바뀌어도 이어서 센다. 한 단계에서 3회를 채우거나, `upheld` 뒤에 같은 종류의 이견이 다시 올라오면 사람에게 묻는다(`awaiting_answers`). 사람이 그 질문에 답하면 다시 처음부터 세고, 검증을 통과하면 기록을 지운다.
+- `test-write`가 끝난 뒤 테스트를 두고 물은 질문은 선택지마다 `fixesTest`(고르면 테스트를 고치는지)가 있다. 고치는 답과 글로 쓴 답은 다음 auto가 `testWriteRequest`로 바꾸고, 그대로 두는 답은 요청 없이 그 판정으로 이어 간다. 답마다 한 번만 반영하고 `appliedAt`을 남긴다.
+
 ### greenlight-auto --json
 
 `auto-claude.js <KEY> --json`은 stdout에 JSON 이벤트를 한 줄에 하나씩 쓴다. 사람이 읽는 출력은 stderr로 나간다. 필드를 빼거나 뜻을 바꾸면 이벤트의 `schemaVersion`을 올린다(run-log의 `schemaVersion`과 별개, 현재 `1`). 필드와 이벤트 종류는 버전을 올리지 않고 더할 수 있으므로 모르는 것은 무시한다.
@@ -128,18 +162,18 @@ docs/run-log/
 | `run_started` | `claude`를 띄울 때마다 | `run`(1부터) |
 | `progress` | 실행 중 변화가 있을 때(15초 간격 확인) | `run`, `elapsedSec`, `kind`, `message`. `kind`별로 `stage_started`(`stage`), `stage_finished`(`stage`·`ok`·`reason`), `step_completed`(`step`), `role_changed`(`role`), `commit`(`sha`·`subject`), `files_added`(`files`), `quiet`(`quietSec`·`files`) |
 | `run_finished` | `claude`가 끝날 때마다 | `run`, 결과 필드, `durationSec`, `costUsd`, `totalCostUsd`, `deniedTools`, `claudeExitCode`, `outputFile` |
-| `waiting` | 답·승인·재시도를 기다리기 시작할 때 | `status`, 대기 필드, `intervalSec`, `until` |
+| `waiting` | 답·승인·테스트 작성·재시도를 기다리기 시작할 때 | `status`, 대기 필드, `intervalSec`, `until` |
 | `answer_ignored` | Jira의 답을 반영하지 않았을 때 | `reason`, `url`, `openQuestions` |
 | `resumed` | 기다리던 신호가 왔을 때 | `signal` |
 | `finished` | 끝날 때 한 번, 항상 마지막 줄 | `outcome`, `exitCode`, 그리고 아래 표의 필드 |
 
 - 결과 필드: `status`(위 표의 값. run-log 줄이 없으면 `null`, 사용량 한도·네트워크·서버 오류로 끊긴 실행은 `aborted`), `stoppedAt`, `failedStage`, `reason`, `retryable`, `prUrl`, `completedSteps`, `metrics`.
-- 대기 필드: `signal`(`answers`·`approval`·`retry`), `artifacts`(승인을 기다리는 산출물), `retryAt`(일시적 오류 뒤 다시 실행할 시각, 없으면 `null`), `questions`(답 없는 질문의 `id`, `text`, `class`, `options`, `commentUrl`). 답은 `ANSWER <id> <선택지 번호>`로 Jira에 적고, 번호는 `options`의 순서대로 1부터다.
+- 대기 필드: `signal`(`answers`·`approval`·`test_write`·`retry`), `artifacts`(승인을 기다리는 산출물), `retryAt`(일시적 오류 뒤 다시 실행할 시각, 없으면 `null`), `questions`(답 없는 질문의 `id`, `text`, `class`, `options`, `commentUrl`). 답은 `ANSWER <id> <선택지 번호>`로 Jira에 적고, 번호는 `options`의 순서대로 1부터다.
 
 | `finished.outcome` | 뜻 | 함께 오는 필드 |
 |---|---|---|
 | `done` | `completed`나 `plan_ready`로 끝났다 | 결과 필드, `totalCostUsd`, `manualChecks`(리뷰를 요청하기 전에 직접 확인할 것. context `verifyResult.manualChecks`, 없으면 verification.md에서 읽는다) |
-| `waiting` | 답·승인·재시도가 필요한 채로 끝났다(`--once`, 대기 시간 초과). 신호가 오면 같은 명령을 다시 실행한다 | 결과 필드, 대기 필드, `totalCostUsd` |
+| `waiting` | 답·승인·테스트 작성·재시도가 필요한 채로 끝났다(`--once`, 대기 시간 초과). 신호가 오면 같은 명령을 다시 실행한다 | 결과 필드, 대기 필드, `totalCostUsd` |
 | `needs_human` | 다시 실행해도 풀리지 않는다. `status`와 `reason`을 사람이 확인한다 | 결과 필드, `totalCostUsd` |
 | `error` | 실행기가 결과를 얻지 못했다 | `error`(`invalid_arguments`·`worktree_not_found`·`no_result`·`internal_error`), `message` |
 | `interrupted` | SIGINT·SIGTERM으로 중지됐다 | `killedBy` |

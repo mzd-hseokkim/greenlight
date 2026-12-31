@@ -86,6 +86,8 @@ function decide(entry, retries = 0) {
     case 'awaiting_approval':
       // L2의 "spec·plan"은 plan 승인 하나로 확인한다(sdlc-gate.py check는 L2의 spec을 받지 않는다)
       return { action: 'wait', signal: 'approval', artifacts: [String(entry.artifact || 'plan').split('·').pop()] }
+    case 'test_write_needed':
+      return { action: 'wait', signal: 'test_write' }
     case 'already_running':
       return { action: 'wait', signal: 'retry' }
     case 'level_unconfirmed':
@@ -184,6 +186,10 @@ function signaled(step, taskId, worktree) {
   if (step.signal === 'approval') {
     return step.artifacts.every((a) => py('sdlc-gate.py', ['check', taskId, a], worktree).status === 0)
   }
+  if (step.signal === 'test_write') {   // 외부 실행기가 띄운 테스트 작성 세션이 판정이나 질문을 남겼다
+    const ctx = readJson(contextPath(worktree))
+    return !!ctx && (!ctx.testWriteRequest || !!ctx.testWriteRequest.result || openQuestions(worktree).length > 0)
+  }
   return Date.now() >= (step.at || 0)   // retry: 정한 시각이 되면 다시 실행한다
 }
 
@@ -237,6 +243,7 @@ function describe(taskId, entry, worktree) {
       return `⏸ 답변 대기 — ${taskId} (${entry.stoppedAt || '-'} 단계)\n${open.map((q) => `- ${q.id}. ${q.text}`).join('\n')}${url ? `\n이슈 코멘트에 \`ANSWER ${open[0].id} <번호>\` 형식으로 답합니다: ${url}` : ''}`
     }
     case 'awaiting_approval': return `⏸ 승인 대기 — ${taskId} (${entry.artifact || 'plan'})${pr}${entry.gateDetail ? `\n- ${entry.gateDetail}` : ''}`
+    case 'test_write_needed': return `⏸ 테스트 작성 대기 — ${taskId} (${entry.stoppedAt || '-'} 단계)${pr}${entry.reason ? `\n- ${entry.reason}` : ''}\n테스트 작성 세션(AGENT_ROLE=test-writer)에서 \`/greenlight test-write ${taskId}\`를 실행하면 이어 갑니다.`
     case 'already_running': return `⏸ 이미 실행 중 — ${taskId}. ${entry.reason || ''}`
     case 'level_unconfirmed': return `⏸ 등급이 확정되지 않았습니다. 대화 세션에서 \`/greenlight start ${taskId}\`로 확정한 뒤 다시 실행합니다.`
     case 'handed_over': return `⏹ 작업 담당자가 직접 보기로 했습니다 — ${taskId}${pr}\n직접 고쳐 커밋한 뒤 같은 명령을 다시 실행하면 처음부터 검증합니다. 고칠 것을 이슈 코멘트나 PR에 \`FIX <고칠 것>\`으로 남기고 다시 실행하면 수정부터 이어 갑니다.`
@@ -455,7 +462,7 @@ async function main() {
       return finish('waiting', 0, waiting)
     }
     emit('waiting', { status: entry.status, ...waiting, intervalSec: opts.interval, until: new Date(until).toISOString() })
-    say(`… ${step.at ? `${new Date(step.at).toLocaleString('ko-KR')}에 다시 실행합니다` : `${{ answers: '답을', approval: '승인을', retry: '다시 실행할 때를' }[step.signal]} 기다립니다 (${opts.interval}초 간격)`}. Ctrl+C로 끝내도 같은 명령으로 이어 갑니다.`)
+    say(`… ${step.at ? `${new Date(step.at).toLocaleString('ko-KR')}에 다시 실행합니다` : `${{ answers: '답을', approval: '승인을', test_write: '테스트 작성 세션의 결과를', retry: '다시 실행할 때를' }[step.signal]} 기다립니다 (${opts.interval}초 간격)`}. Ctrl+C로 끝내도 같은 명령으로 이어 갑니다.`)
     for (;;) {
       await sleep(opts.interval)
       if (signaled(step, taskId, worktree)) { emit('resumed', { signal: step.signal }); break }

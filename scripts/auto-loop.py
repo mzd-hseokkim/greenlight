@@ -404,7 +404,7 @@ class Loop:
             at = datetime.datetime.fromisoformat(r["retryAt"].replace("Z", "+00:00")).timestamp()
             self.pause(max(at, time.time() + min(self.opt["interval"] * 2 ** self.backoff, max(MAX_BACKOFF, self.opt["interval"]))), r.get("reason"))
         elif outcome == "waiting":
-            sig = {"answers": "answers", "approval": "approval"}.get(r.get("signal"), "time")
+            sig = {"answers": "answers", "approval": "approval", "test_write": "test_write"}.get(r.get("signal"), "time")
             t["artifacts"] = r.get("artifacts") or ["plan"]
             self.wait(t, sig, r.get("reason") or r.get("status"))
         else:
@@ -546,6 +546,8 @@ class Loop:
             return self.answered(t)
         if t["signal"] == "conflict":
             return self.resolved(t)
+        if t["signal"] == "test_write":
+            return run.tests_ruled(self.ctx(t["key"]))
         if t["signal"] == "approval":
             return all(subprocess.run([sys.executable, str(HERE / "sdlc-gate.py"), "check", t["key"], a], cwd=self.wt[t["key"]],
                                       capture_output=True).returncode == 0 for a in t["artifacts"])

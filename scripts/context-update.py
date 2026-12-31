@@ -40,6 +40,12 @@ done 단계는 aggregate에서 해당 태스크 항목을 **제거**한다 (생�
     step "-"와 함께 쓴다.
     갱신 후 `questions=[Q-01:open, Q-02:answered]`를 출력한다. aggregate에는 기록하지 않는다.
 
+--test-write-result '<json>' (v1.8.0): context `testWriteRequest`(auto-run.py가 남긴 테스트 작성 요청)의 `result`를 기록하고
+    activeRole을 지운다. {ruling: "fixed"|"upheld", commit, reason, changes[]}. 역할(AGENT_ROLE, 없으면 activeRole)이
+    test-writer일 때만 받는다. fixed는 요청의 `head` 뒤에 테스트 파일을 바꾼 커밋과 changes가, upheld는 reason이 있어야 한다.
+    `testWriteRequest`와 `testRulings`는 --patch로 바꿀 수 없고, 요청이 남아 있으면 `test-write` 단계 기록을 거부한다(kind initial은 제외).
+    요청이 있거나 GREENLIGHT_EXTERNAL_TEST_WRITER=1이면 test-write가 끝난 뒤의 test-write 질문은 선택지마다 `fixesTest`(true|false)가 필요하다.
+
 --remove-step <step> (v0.70.0, 반복 가능): worktree-local과 aggregate 둘 다에서 completedSteps의 그 단계와 <step>At을 지운다.
     step "-"와 함께 쓴다 (예: base 충돌을 풀고 재검증하기 전에 verify를 지움).
 
@@ -253,6 +259,7 @@ _AGGREGATE_POLLUTION_KEYS = frozenset({
     "implSelfCheck", "fixSelfCheck",
     "level", "riskSignals", "stackedOn", "activeRole", "ledger",
     "supersededPrs", "reopen", "questions", "pendingFix", "fixAttempts", "prFixes",
+    "testWriteRequest", "testRulings",
 })
 
 LEDGER_STATUSES = frozenset({"open", "followed", "decided", "changed", "failed", "unverified", "filled"})
@@ -315,6 +322,9 @@ def _check_human_input(step: str, patch: dict, questions: list[dict]) -> None:
             raise GuardError("무인 실행에서는 답을 직접 기록할 수 없다. 사람이 이슈에 답하면 `pms-cli.py answers pull <KEY>`가 반영한다")
     if "questions" in patch:
         raise GuardError("questions는 --patch로 바꿀 수 없다. --questions를 쓴다")
+    for k in ("testWriteRequest", "testRulings"):
+        if k in patch:
+            raise GuardError(f"{k}는 --patch로 바꿀 수 없다. 판정은 테스트 작성 세션이 --test-write-result로 기록한다")
     if patch.get("planApproval") and step != "test-write":
         raise GuardError("planApproval은 test-write 단계를 기록할 때만 쓴다")
 
@@ -360,6 +370,45 @@ def _verify_errors(ctx: dict, ctx_file: str, task_id: str, patch: dict | None) -
     return errors + _verify_checks().verify_record_errors(Path(os.path.abspath(ctx_file)).parent, task_id)
 
 
+# hooks/scripts/guard-test-files.js의 TEST_FILE과 같다 (tests/test_external_test_writer.py가 대조한다)
+TEST_FILE = re.compile(r"(^|/)(test|tests|__tests__)/|(^|/)src/test/|\.(test|spec)\.[^/]+$|(^|/)test_[^/]*\.py$|_test\.(py|go)$")
+
+
+def _apply_test_result(ctx: dict, ctx_file: str, result: dict) -> None:
+    """테스트 작성 세션의 판정을 요청에 적는다. 보고가 아니라 git으로 확인한다."""
+    req = ctx.get("testWriteRequest")
+
+    def need(ok: object, why: str) -> None:
+        if not ok:
+            raise GuardError(f"테스트 판정을 기록할 수 없다: {why}")
+
+    need(req, "context에 testWriteRequest가 없다")
+    need(req["kind"] != "initial", "처음 쓰는 테스트다. `test-write` 단계를 기록한다")
+    # guard-test-files.js처럼 AGENT_ROLE이 activeRole보다 먼저다
+    need((os.environ.get("AGENT_ROLE") or ctx.get("activeRole")) == "test-writer", "테스트 작성 세션(test-writer)만 기록한다")
+    ruling, commit = result.get("ruling"), result.get("commit")
+    reason, changes = result.get("reason"), result.get("changes") or []
+    need(ruling in ("fixed", "upheld"), "ruling은 fixed|upheld")
+    need(isinstance(changes, list) and all(isinstance(c, str) and c.strip() for c in changes), "changes는 바꾼 것을 한 줄씩 적은 배열이다")
+    if ruling == "upheld":
+        need(not commit, "upheld에는 commit을 적지 않는다")
+        need(isinstance(reason, str) and reason.strip(), "upheld는 reason(근거)이 필요하다")
+    else:
+        def git(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=os.path.dirname(os.path.abspath(ctx_file)),
+                                  capture_output=True, text=True, encoding="utf-8")
+        need(changes, "fixed는 changes(바꾼 것)가 필요하다")
+        need(isinstance(commit, str) and commit.strip() and not commit.startswith("-"), "fixed인데 테스트를 고친 commit이 없다")
+        commit = git("rev-parse", "--verify", "-q", f"{commit}^{{commit}}").stdout.strip()
+        after = git("rev-list", f"{req['head']}..HEAD").stdout.split() if req.get("head") else []
+        need(commit and commit in after, "fixed인데 요청 뒤에 테스트를 고친 커밋이 없다")
+        files = git("diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", commit).stdout.splitlines()
+        known = (ctx.get("testWrite") or {}).get("tests") or []
+        need(any(TEST_FILE.search(f) and not f.startswith("work/") or f in known for f in files), f"{commit[:7]}은 테스트 파일을 바꾸지 않았다")
+    ctx["testWriteRequest"] = {**req, "result": {"ruling": ruling, "commit": commit or None, "reason": reason or None, "changes": changes}}
+    ctx.pop("activeRole", None)
+
+
 def _verify_checks():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verify-checks.py")
     spec = importlib.util.spec_from_file_location("verify_checks", path)
@@ -401,6 +450,10 @@ def _apply_questions(target: dict, entries: list[dict], ts: str) -> None:
                       and all(isinstance(o, dict) and o.get("label") for o in opts))
         if not entry.get("text") or not valid_opts:
             raise QuestionError(f"새 질문은 text와 options(2~4개, 각 label)가 필요하다: {entry}")
+        if (entry.get("artifact") == "test-write" and "test-write" in (target.get("completedSteps") or [])
+                and (target.get("testWriteRequest") or gln.external_test_writer())
+                and not all(isinstance(o.get("fixesTest"), bool) for o in opts)):
+            raise QuestionError("test-write가 끝난 뒤의 질문은 선택지마다 fixesTest(고르면 테스트를 고치는지, true|false)가 필요하다")
         nums = [int(m.group(1)) for q in questions if (m := re.match(r"^Q-(\d+)$", str(q.get("id", ""))))]
         new = {**entry, "id": qid or f"Q-{(max(nums, default=0) + 1):02d}", "askedAt": ts}
         if ans:
@@ -456,15 +509,17 @@ def _remove_steps(target: dict, steps: list[str]) -> bool:
 
 def update_context(ctx_file: str, task_id: str, step: str, status: str, ts: str,
                    patch: dict | None = None, remove_steps: list[str] | None = None,
-                   ledger: list[dict] | None = None, questions: list[dict] | None = None) -> str:
+                   ledger: list[dict] | None = None, questions: list[dict] | None = None,
+                   test_result: dict | None = None) -> str:
     if not os.path.isfile(ctx_file):
         return f"missing: {ctx_file}"
     with file_lock(lock_file(ctx_file)):   # 읽기부터 쓰기까지 잠가 동시에 쓴 기록이 사라지지 않게 한다
-        return _update_locked(ctx_file, task_id, step, status, ts, patch, remove_steps, ledger, questions)
+        return _update_locked(ctx_file, task_id, step, status, ts, patch, remove_steps, ledger, questions, test_result)
 
 
 def _update_locked(ctx_file: str, task_id: str, step: str, status: str, ts: str, patch: dict | None,
-                   remove_steps: list[str] | None, ledger: list[dict] | None, questions: list[dict] | None) -> str:
+                   remove_steps: list[str] | None, ledger: list[dict] | None, questions: list[dict] | None,
+                   test_result: dict | None = None) -> str:
     ctx = read_ctx(ctx_file)
     if isinstance(ctx.get("tasks"), list):
         removed = _strip_aggregate_pollution(ctx)
@@ -512,6 +567,10 @@ def _update_locked(ctx_file: str, task_id: str, step: str, status: str, ts: str,
         if code == 1:
             raise GuardError(f"impl을 기록할 수 없다: 빠른 검사({out.get('command')})가 실패했다. 고쳐서 커밋한 뒤 다시 기록한다. "
                              "테스트 파일이 원인이면 고치지 말고 testDispute로 올린다\n" + (out.get("outputTail") or "")[-1500:])
+    if step == "test-write" and ctx.get("testWriteRequest"):
+        if ctx["testWriteRequest"]["kind"] != "initial":
+            raise GuardError("test-write를 기록할 수 없다: testWriteRequest를 처리하는 실행이다. 판정을 --test-write-result로 기록한다")
+        ctx.pop("testWriteRequest")
     if step == "test-write" and ctx.get("pendingTestDispute"):
         # 테스트 이견으로 다시 온 test-write: 그 뒤로 커밋이 없으면 아무것도 고치지 않은 것이다
         head = (ctx["pendingTestDispute"] or {}).get("head")
@@ -528,7 +587,10 @@ def _update_locked(ctx_file: str, task_id: str, step: str, status: str, ts: str,
     if step == "verify":
         ctx.pop("pendingFix", None)
         ctx.pop("fixAttempts", None)
+        ctx.pop("testRulings", None)
     _apply_patch(ctx, patch or {}, ts)
+    if test_result:
+        _apply_test_result(ctx, ctx_file, test_result)
     if isinstance((patch or {}).get("verifyResult"), dict):
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=os.path.dirname(os.path.abspath(ctx_file)),
                               capture_output=True, text=True)
@@ -704,11 +766,23 @@ def main(argv: list[str]) -> int:
             return 2
         questions.extend(items)
         argv = argv[:i] + argv[i + 2:]
+    test_result = None
+    if "--test-write-result" in argv:
+        i = argv.index("--test-write-result")
+        try:
+            test_result = json.loads(argv[i + 1]) if i + 1 < len(argv) else None
+        except ValueError as e:
+            print(f"error: --test-write-result JSON 파싱 실패: {e}", file=sys.stderr)
+            return 2
+        if not isinstance(test_result, dict) or not test_result:
+            print("error: --test-write-result는 {ruling, commit, reason, changes} 객체다", file=sys.stderr)
+            return 2
+        argv = argv[:i] + argv[i + 2:]
     if len(argv) < 5:
         print(__doc__, file=sys.stderr)
         return 2
     task_id, step, status = argv[1], argv[2], argv[3]
-    if step == "-" and not patch and not remove_steps and not ledger and not questions:
+    if step == "-" and not patch and not remove_steps and not ledger and not questions and not test_result:
         print("error: step '-' (record-only)는 --patch·--ledger와 함께만 쓸 수 있다", file=sys.stderr)
         return 2
     if step != "-" and step not in VALID_STEPS:
@@ -726,7 +800,7 @@ def main(argv: list[str]) -> int:
     rc = 0
     for ctx_file in argv[4:]:
         try:
-            out = update_context(ctx_file, task_id, step, status, ts, patch, remove_steps, ledger, questions)
+            out = update_context(ctx_file, task_id, step, status, ts, patch, remove_steps, ledger, questions, test_result)
         except QuestionError as e:
             print(f"error: --questions {e}", file=sys.stderr)
             return 2

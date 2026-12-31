@@ -37,6 +37,19 @@ test('decide: status별 다음 행동', () => {
   assert.equal(decide({ status: 'fix_exhausted' }).action, 'stop')
 })
 
+test('테스트 작성 대기: 테스트 작성 세션의 결과를 기다렸다가 이어서 실행한다', () => {
+  assert.deepEqual(decide({ status: 'test_write_needed' }), { action: 'wait', signal: 'test_write' })
+  const request = { id: 'TW-1', kind: 'dispute', stage: 'impl', items: ['x'] }
+  const r = runJson(worktree({ testWriteRequest: request }), 'test_write_needed', ['--once'])
+  assert.deepEqual([r.code, r.events.at(-1).outcome, r.events.at(-1).signal], [0, 'waiting', 'test_write'])
+  const none = run(worktree({ testWriteRequest: request }), 'test_write_needed', ['--wait-hours', '0'])
+  assert.deepEqual([none.code, none.calls.length], [0, 1])   // 결과가 없으면 다시 실행하지 않는다
+  for (const ctx of [{ testWriteRequest: { ...request, result: { ruling: 'upheld' } } }, {}, { testWriteRequest: request, questions: [{ id: 'Q-01', text: '?' }] }]) {
+    const done = run(worktree(ctx), 'test_write_needed,completed')
+    assert.deepEqual([done.code, done.calls.length], [0, 2], done.out)
+  }
+})
+
 test('changes: 새로 끝난 단계, 바뀐 역할, 새 커밋만 알린다', () => {
   const a = { steps: ['start'], role: null, head: 'aaa1 spec' }
   assert.deepEqual(changes(a, a), [])

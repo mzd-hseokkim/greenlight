@@ -50,7 +50,19 @@ allowed-tools:
    - 구현이 이미 있어 고친 테스트가 통과하면 Step 3에서 `--guards-only`를 붙인다.
    - Step 5의 `testWrite.tests`에는 기존 목록을 모두 남긴다.
 
-5. **중단된 실행 이어 가기**: context에 `testWrite`가 없는데 `git log --format=%h --grep='^test(<TASK-ID>)' origin/<base>..HEAD`에 커밋이 있으면 테스트를 새로 쓰지 않는다. 커밋이 수용 조건을 모두 다루는지만 보고, 빠진 것이 있으면 더 쓴다. 그다음 Step 3의 판정과 Step 5의 기록을 한다(L2·L3는 push도).
+5. **테스트 작성 요청을 처리하는 경우**: context `testWriteRequest`가 있고 `kind`가 `initial`이 아니면 `items`에 적힌 것만 다룬다(`initial`이면 이 항목을 건너뛰고 Step 1부터 평소대로 한다). 다른 테스트를 새로 쓰지 않고, 구현 코드는 건드리지 않으며, 커밋하지 않은 운영 코드가 있어도 되돌리거나 커밋하지 않는다.
+   - 항목에 작업 담당자의 답이 있으면 그대로 따른다. 나머지는 spec·plan을 기준으로 판정한다.
+   - `dispute`: 테스트가 명세와 어긋나거나 plan이 없애거나 바꾸는 것에 기대면 고치거나 지운다. 같은 원인으로 깨질 다른 테스트와 픽스처도 저장소에서 찾아 함께 고친다. 명세대로면 고치지 않는다(`upheld`, 근거는 AC 번호).
+   - `missing-test`: 적힌 테스트만 더한다. 이미 있으면 `upheld`이고 근거에 위치를 적는다.
+   - `cleanup`: 린트, 타입, 안 쓰는 코드만 정리한다. 테스트가 명세대로라는 이유로 거절하지 않는다. 기대값과 확인하는 동작은 바꾸지 않는다. 바꿔야만 풀리면 `upheld`로 두고 이유를 적는다.
+   - 고쳤으면 Step 3~4대로 판정하고 커밋·push한다. 구현이 이미 있어 테스트가 통과하면 `--guards-only`를 붙인다.
+   - 사람이 정해야 하면 `artifact: "test-write"` 질문을 기록하고 끝낸다. 선택지마다 `"fixesTest": true|false`(고르면 테스트를 고치는지)를 넣는다.
+   - 끝나면 Step 5 대신 아래로 기록한다. `test-write` 단계는 다시 기록하지 않는다. 테스트 파일이 늘었으면 `--patch '{"testWrite":{…}}'`에 기존 값과 합쳐 함께 넘긴다.
+     ```bash
+     python3 "$CTX_UPDATE_PY" <TASK-ID> - - "<worktree>/.greenlight-context.json" --test-write-result '{"ruling":"fixed|upheld","commit":"<fixed면 SHA, 아니면 null>","reason":"<근거 한 줄>","changes":["<파일 — 바꾼 것>"]}'
+     ```
+
+6. **중단된 실행 이어 가기**: context에 `testWrite`가 없는데 `git log --format=%h --grep='^test(<TASK-ID>)' origin/<base>..HEAD`에 커밋이 있으면 테스트를 새로 쓰지 않는다. 커밋이 수용 조건을 모두 다루는지만 보고, 빠진 것이 있으면 더 쓴다. 그다음 Step 3의 판정과 Step 5의 기록을 한다(L2·L3는 push도).
 
 ### Step 1: 테스트 대상 정리
 
