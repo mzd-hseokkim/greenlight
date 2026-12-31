@@ -407,11 +407,11 @@ function verifyPrompt(delta, recheck = false, testRuling = null) {
       ? `이번 검증은 fix loop 재검증이다. Skill Step 1.5대로 빠른 검사를 돌리고 전체 검사를 띄운 뒤, [verify-delta-mode] 규칙(verifier-mode.md)에 따라 직전 미충족·미확인 AC, Critical, fixSelfCheck.files의 diff를 먼저 재검증한다. 남은 것이 있으면 전체 검사를 그만두고(--cancel) 끝내고, 없을 때만 전체 검사 결과를 받는다(--wait).`
       : ``,
     recheck
-      ? `직전 검증은 판정 수치와 context의 verify 기록이 어긋났다. 먼저 \`python3 "${scriptPath('context-update.py')}" ${taskId} - - ${ctxFiles.map((f) => `"${f}"`).join(' ') || `"${worktreeCtx}"`} --remove-step verify\`로 기록을 지우고 처음부터 검증한다. verify 기록이 거부되면 그 이유를 unmet에 한 줄씩 넣고 통과로 보고하지 않는다.`
+      ? `직전 검증은 판정 수치와 context의 verify 기록이 어긋났다. 먼저 \`python3 "${scriptPath('context-update.py')}" ${taskId} - - ${ctxFiles.map((f) => `"${f}"`).join(' ') || `"${worktreeCtx}"`} --remove-step verify\`로 기록을 지우고 처음부터 검증한다(Skill Step 1의 --scope를 부르지 않고 전체를 판정한다). verify 기록이 거부되면 그 이유를 unmet에 한 줄씩 넣고 통과로 보고하지 않는다.`
       : ``,
     `Jira task ${taskId}의 verify 단계를 수행하라. ${skillCall('verify')}.`,
     `본 wrapper는 구현과 분리된 새 컨텍스트이고 추가 Agent 권한이 없다 — [verify-self-mode]에 따라 Skill Step 2를 직접 수행한다. 코드를 고치지 않는다.`,
-    `Skill Step 1.5의 빠른 검사가 실패하면 Step 2를 건너뛰고 그 결과로 Step 3부터 진행한다. 전체 검사는 띄워 두고 Step 2를 한 뒤 결과를 받는다 — 코드 문제로 실패하면 Step 2의 판정에 검사 실패를 더해 Step 3부터 진행한다. 실행 환경 문제나 검사 시간 초과(exit 3)면 result=failed로 반환한다. 검증을 끝냈는데 미통과면 result=success로 두고 metrics와 unmet에 담는다 — result=failed는 검증을 끝내지 못했을 때만 쓴다.`,
+    `Skill Step 1.5의 빠른 검사가 실패하면 Step 2를 건너뛰고 그 결과로 Step 3부터 진행한다. 전체 검사는 띄워 두고 Step 2를 한 뒤 결과를 받는다 — 코드 문제로 실패하면 Step 2의 판정에 검사 실패를 더해 Step 3부터 진행한다. 실행 환경 문제나 검사 시간 초과(exit 3)면 result=failed로 반환한다. 환경 문제가 검사 결과의 envMarks에 걸린 것이면 retryable=true로 둔다. 검증을 끝냈는데 미통과면 result=success로 두고 metrics와 unmet에 담는다 — result=failed는 검증을 끝내지 못했을 때만 쓴다.`,
     ``,
     `verify-metrics 블록 값을 metrics로 반환하라.`,
     `unmet에는 미충족 AC, Critical finding, 실패한 검사를 한 줄씩 넣어라 (예: "AC-02 PAID 주문 취소가 관리자 외에도 허용됨 — src/order/cancel.ts:42"). 통과면 빈 배열.`,

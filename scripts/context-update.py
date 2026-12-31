@@ -82,6 +82,8 @@ verify 기록 조건 (v0.94.0): worktree context에 step `verify`를 쓰려면 �
     `impl`이 기록돼 있고, 커밋하지 않은 파일이 없고, push가 끝났고, 지금 코드로 검사 명령을 통과한 기록이 있어야 한다.
     `verifyResult.warnings`(경고 한 줄씩, 없으면 [])도 있어야 한다 — auto-run.py가 이 목록으로 사람에게 묻는다.
     `verifyResult.manualChecks`(직접 확인할 것 한 줄씩, 없으면 [])도 있어야 한다 — 실행기가 이 목록을 보여 준다 (v1.6.0).
+    `verifyResult`를 쓰면 통과·미통과와 관계없이 그때의 HEAD를 `verifyResult.commit`에 남긴다 — `verify-checks.py --scope`가
+    이 커밋 뒤에 바뀐 것만 다시 판정할지 정한다 (v1.7.0).
     어긋나면 아무것도 쓰지 않고 exit 2. worktree context를 aggregate보다 먼저 넘긴다.
 
 동시 쓰기 (v0.94.0): 읽기부터 쓰기까지 파일 잠금 안에서 하고, 다 쓴 파일로 바꿔 끼운다. JSON이 깨진 파일은
@@ -527,6 +529,10 @@ def _update_locked(ctx_file: str, task_id: str, step: str, status: str, ts: str,
         ctx.pop("pendingFix", None)
         ctx.pop("fixAttempts", None)
     _apply_patch(ctx, patch or {}, ts)
+    if isinstance((patch or {}).get("verifyResult"), dict):
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=os.path.dirname(os.path.abspath(ctx_file)),
+                              capture_output=True, text=True)
+        ctx["verifyResult"] = {**ctx["verifyResult"], "commit": head.stdout.strip() if head.returncode == 0 else None}
     if ledger:
         _apply_ledger(ctx, ledger, ts)
     if questions:

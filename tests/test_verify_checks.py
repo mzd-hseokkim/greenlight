@@ -284,5 +284,47 @@ class QuickTest(CacheTest):
             with unittest.mock.patch.dict("os.environ", {"RUFF_EXIT": "2"}):   # 도구를 못 돌린 것은 판정하지 않는다
                 self.assertEqual(m.run_quick(self.root)[0], 0)
 
+class EnvFailureTest(unittest.TestCase):
+    """환경 실패 표지에 걸린 실패만 한 번 다시 돌린다."""
+
+    def run_with(self, cmd, marks="- 환경 실패 표지: `connection timeout`, `ECONN(RESET|REFUSED)`", timeout=60):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "AGENTS.md").write_text(f"## 검사\n\n```bash\necho x >> runs\n{cmd}\n```\n\n## 프로젝트 정보\n\n{marks}\n", encoding="utf-8")
+            code, out = m.run(root, timeout)
+            return code, out, len((root / "runs").read_text().splitlines())
+
+    FIRST_ONLY = "if [ $(wc -l < runs) -eq 1 ]; then echo 'db connection timeout'; exit 1; fi"
+
+    def test_retry_passes_and_keeps_the_first_failure(self):
+        code, out, runs = self.run_with(self.FIRST_ONLY)
+        self.assertEqual((code, out["status"], runs), (0, "pass", 2))
+        self.assertEqual((out["retried"], out["envMarks"]), (True, ["db connection timeout"]))
+
+    def test_retry_that_fails_again_reports_marks_once(self):
+        code, out, runs = self.run_with("echo ECONNRESET; exit 1")
+        self.assertEqual((code, out["status"], runs, out["envMarks"]), (1, "fail", 2, ["ECONNRESET"]))
+
+    def test_marks_are_dropped_when_the_second_failure_is_real(self):
+        code, out, runs = self.run_with(self.FIRST_ONLY + "\necho 'expected 1 got 2'; exit 1")
+        self.assertEqual((code, runs, out["retried"]), (1, 2, True))
+        self.assertNotIn("envMarks", out)
+
+    def test_other_failures_and_undeclared_marks_do_not_retry(self):
+        self.assertEqual(self.run_with("echo 'expected 1 got 2'; exit 1")[2], 1)
+        for marks in ("", "- 환경 실패 표지: (예: `connection timeout`)"):
+            code, out, runs = self.run_with("echo 'connection timeout'; exit 1", marks)
+            self.assertEqual((code, runs), (1, 1))
+            self.assertNotIn("envMarks", out)
+
+    def test_no_retry_without_time_left(self):
+        code, out, runs = self.run_with("sleep 2; echo ECONNRESET; exit 1", timeout=4)
+        self.assertEqual((code, runs, out["envMarks"]), (1, 1, ["ECONNRESET"]))
+        self.assertNotIn("retried", out)
+
+    def test_invalid_regex_is_matched_literally(self):
+        self.assertEqual(self.run_with("echo 'timeout (5s'; exit 1", "- 환경 실패 표지: `timeout (5s`")[2], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

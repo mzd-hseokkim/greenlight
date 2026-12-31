@@ -5,7 +5,7 @@
 명령은 프로젝트 AGENTS.md가 정한다(전사 표준 ai-kit의 "## 검사" 절, 예: `./gradlew build`).
 
 Usage (작업 worktree에서 실행):
-    python3 verify-checks.py [<project-root>] [--timeout <초>] [--require-clean] [--quick | --start | --wait | --cancel]
+    python3 verify-checks.py [<project-root>] [--timeout <초>] [--require-clean] [--quick | --start | --wait | --cancel | --scope]
     --timeout 기본 540초(호출하는 Bash 도구의 10분 제한보다 먼저 끝낸다). 0이면 제한 없음.
     --quick  값싼 검사만 돌린다(v0.97.0). 구현을 기록하기 전과 verify의 전체 검사 전에 쓴다. 명령은
         AGENTS.md "## 프로젝트 정보"의 `- 빠른 검사 명령: <명령>`. 없으면 detect-lint.sh가 찾은 포맷 도구를
@@ -13,6 +13,8 @@ Usage (작업 worktree에서 실행):
     --start / --wait / --cancel  전체 검사를 따로 띄우고(--start), 끝나기를 기다려 결과를 받고(--wait),
         그만둔다(--cancel) (v0.97.0). verify가 검사와 수용 조건 판정을 같이 진행할 때 쓴다. 띄운 검사가
         없거나 죽었으면 --wait가 그 자리에서 직접 돌린다.
+    --scope  검사를 돌리지 않고, 직전 검증 뒤 바뀐 것만 다시 판정해도 되는지 정한다(v1.7.0). 직전 검증의 커밋은
+        context-update.py가 `verifyResult.commit`에 남긴다. {mode: delta, since, files} 또는 {mode: full, reason}, exit 0.
     --require-clean  커밋하지 않은 파일이 있으면 명령을 돌리지 않고 `dirty`로 끝낸다(v0.94.0, verify 단계용).
         작업 트리에서 통과해도 PR에는 그 파일이 없기 때문이다. 증거(work/*/evidence/)와 로그 폴더는 뺀다.
 
@@ -25,8 +27,12 @@ Usage (작업 worktree에서 실행):
     tree 해시와 명령을 worktree의 git 디렉터리 `verify-checks-cache.json`에 남긴다. 다음 실행에서
     둘이 같으면 다시 돌리지 않고 그 결과를 낸다(`cached: true`). 통과만 남기고, 실패는 매번 다시 돌린다.
 
+환경 실패 (v1.7.0): AGENTS.md "## 프로젝트 정보"의 `- 환경 실패 표지: `<정규식>`, `<정규식>``에 걸리는 줄이 실패 출력에
+    있으면 전체 검사를 한 번 더 돌린다. 두 번을 합쳐도 제한 시간 안에 끝날 때만 한다. 다시 돌렸으면 `retried: true`,
+    걸린 줄은 `envMarks`(5줄까지)에 담는다. 다시 돌려 통과했으면 첫 실행의 줄, 실패했으면 마지막 실행의 줄이다.
+
 Output: JSON 한 줄
-    {status: pass|fail|none|timeout|dirty, command, source, exitCode, durationSec, cached?, outputTail}
+    {status: pass|fail|none|timeout|dirty, command, source, exitCode, durationSec, cached?, retried?, envMarks?, outputTail}
     --start는 {status: started, pid} (이미 통과한 트리·dirty·명령 없음이면 위 형식 그대로), --cancel은 {status: cancelled}
     baseCommand는 작업 브랜치가 검사 명령을 바꿨을 때만 base 브랜치의 명령(없었으면 null)을 담는다(v0.94.0).
     outputTail은 실패·시간 초과일 때만 출력 마지막 80줄.
@@ -55,6 +61,8 @@ CACHE_NAME = "verify-checks-cache.json"
 RUN_NAME = "verify-checks-run.json"        # --start가 띄운 검사의 pid
 RESULT_NAME = "verify-checks-result.json"  # 그 검사의 결과
 QUICK_TIMEOUT = 120
+SCOPE_MAX_FILES = 10    # 직전 검증 뒤 이보다 많이 바뀌었으면 전체를 다시 판정한다
+SCOPE_MAX_LINES = 300
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -85,6 +93,20 @@ def find_command(agents_md: str) -> tuple[str, str] | None:
     if m:
         return m.group(1).strip(), "AGENTS.md 검사"
     return None
+
+
+def env_markers(agents_md: str) -> list[re.Pattern]:
+    """AGENTS.md의 환경 실패 표지. 정규식이 아니면 글자 그대로 찾는다."""
+    m = re.search(r"^[ \t]*[-*][ \t]*환경 실패 표지[^:\n]*:[ \t]*(.+)$", section(agents_md, "프로젝트 정보"), re.M)
+    if not m or m.group(1).startswith("("):
+        return []
+    out = []
+    for x in re.findall(r"`([^`\n]+)`", m.group(1)):
+        try:
+            out.append(re.compile(x))
+        except re.error:
+            out.append(re.compile(re.escape(x)))
+    return out
 
 
 def _git(root: Path, *args: str, env: dict | None = None) -> str | None:
@@ -208,6 +230,45 @@ def base_command(root: Path, command: str) -> dict:
     return {}
 
 
+def scope(root: Path) -> dict:
+    """직전 검증을 이어받아 바뀐 것만 판정해도 되는지. 확실하지 않으면 전체다."""
+    full = lambda reason: {"mode": "full", "reason": reason}
+    try:
+        ctx = json.loads(gln.ctx(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return full("context를 읽을 수 없다")
+    key, last = ctx.get("taskId"), ctx.get("verifyResult") or {}
+    since = last.get("commit")
+    if not key or not since:
+        return full("직전 검증의 커밋 기록이 없다")
+    if not last.get("acMet"):
+        return full("직전 검증에 이어받을 충족 판정이 없다")
+    if not (root / "work" / key / "evidence" / "verification.md").is_file() \
+            and (ctx.get("level") != "L1" or last.get("acUnmet") or last.get("acUnverified") or last.get("criticalCount")):
+        return full("직전 검증의 항목별 판정이 남아 있지 않다")
+    if _git(root, "merge-base", "--is-ancestor", since, "HEAD") is None:
+        return full("직전 검증 뒤 커밋이 재정렬됐다")
+    base = (ctx.get("stackedOn") or {}).get("branch") or ctx.get("baseBranch") or "main"
+    ref = next((r for r in (f"origin/{base}", base) if _git(root, "rev-parse", "--verify", "--quiet", f"{r}^{{commit}}")), None)
+    if not ref:
+        return full(f"base 브랜치({base})를 찾을 수 없다")
+    if _git(root, "merge-base", ref, since) != _git(root, "merge-base", ref, "HEAD"):
+        return full(f"직전 검증 뒤 {base} 브랜치를 합쳤다")
+    stat = _git(root, "-c", "core.quotepath=off", "diff", "--numstat", "--no-renames", since, "HEAD")
+    if stat is None:
+        return full("직전 검증 뒤 변경을 읽을 수 없다")
+    rows = [line.split("\t", 2) for line in stat.splitlines()]
+    if any(f == f"work/{key}/spec.md" for _, _, f in rows):
+        return full("직전 검증 뒤 spec이 바뀌었다")
+    rows = [r for r in rows if not r[2].startswith((f"work/{key}/", *LOG_DIRS))]
+    if not rows:
+        return full("직전 검증 뒤 바뀐 코드가 없다")
+    lines = sum(int(n) for r in rows for n in r[:2] if n.isdigit())
+    if len(rows) > SCOPE_MAX_FILES or lines > SCOPE_MAX_LINES:
+        return full(f"직전 검증 뒤 변경이 크다 (파일 {len(rows)}개, {lines}줄)")
+    return {"mode": "delta", "since": since, "files": [r[2] for r in rows]}
+
+
 def _kill_tree(p: subprocess.Popen) -> None:
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
@@ -264,7 +325,7 @@ def run(root: Path, timeout: int = DEFAULT_TIMEOUT, require_clean: bool = False,
         hit = _read_cache(key[1])
         if hit.get("tree") == key[0] and hit.get("command") == command:
             return 0, {"status": "pass", "command": command, "source": source, "exitCode": 0,
-                       "durationSec": hit.get("durationSec"), "cached": True, **changed}
+                       "durationSec": hit.get("durationSec"), "cached": True, **(hit.get("retry") or {}), **changed}
     # Windows에서 리스트 인자 "bash"는 PATH보다 System32(WSL bash)를 먼저 찾는다 — PATH의 git-bash를 쓴다
     bash = shutil.which("bash")
     if not bash:
@@ -273,12 +334,24 @@ def run(root: Path, timeout: int = DEFAULT_TIMEOUT, require_clean: bool = False,
     if dry:
         return 0, {}
     returncode, stdout, timed_out, duration = _exec(bash, command, root, timeout)
+    retry = {}
+    markers = env_markers(agents.read_text(encoding="utf-8"))
+    marked = lambda text: [x.strip()[:300] for x in ANSI_RE.sub("", text).splitlines() if any(p.search(x) for p in markers)][:5]
+    if returncode and not timed_out and (hits := marked(stdout)):
+        retry = {"envMarks": hits}
+        # 다시 돌리다 시간 초과로 끝나면 첫 실패의 원인을 잃는다 — 한 번 더 돌 시간이 남을 때만 돌린다
+        if not timeout or duration * 2.2 < timeout:
+            returncode, stdout, timed_out, again = _exec(bash, command, root, timeout and timeout - duration)
+            duration += again
+            if returncode or timed_out:
+                hits = marked(stdout)
+            retry = {"retried": True, **({"envMarks": hits} if hits else {})}
     if timed_out:
         status, code = "timeout", 3
     else:
         status, code = ("pass", 0) if returncode == 0 else ("fail", 1)
     out = {"status": status, "command": command, "source": source,
-           "exitCode": returncode, "durationSec": duration, **changed}
+           "exitCode": returncode, "durationSec": duration, **retry, **changed}
     if code:
         lines = ANSI_RE.sub("", stdout or "").splitlines()
         if timed_out:
@@ -286,7 +359,7 @@ def run(root: Path, timeout: int = DEFAULT_TIMEOUT, require_clean: bool = False,
         out["outputTail"] = "\n".join(lines[-TAIL_LINES:])
     elif key:
         # 검사 중에 파일이 바뀌었으면 다음 실행의 키와 어긋나 자연히 다시 돈다
-        _write_cache(key[1], tree=key[0], command=command, durationSec=duration)
+        _write_cache(key[1], tree=key[0], command=command, durationSec=duration, retry=retry)
     return code, out
 
 
@@ -487,7 +560,9 @@ def main(argv: list[str]) -> int:
     argv = [a for a in argv if a not in flags]
     root = Path(argv[0] if argv else ".").resolve()
     clean = "--require-clean" in flags
-    if "--quick" in flags:
+    if "--scope" in flags:
+        code, out = 0, scope(root)
+    elif "--quick" in flags:
         code, out = run_quick(root, timeout or QUICK_TIMEOUT)
     elif "--cancel" in flags:
         code, out = cancel(root)

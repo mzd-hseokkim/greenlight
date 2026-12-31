@@ -14,7 +14,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 PASS = {"result": "검증 통과", "acMet": 3, "acTotal": 3, "acUnverified": 0, "acUnmet": 0, "criticalCount": 0, "issueResolved": "resolved", "warnings": [], "manualChecks": []}
 
 
-class VerifyRecordTest(unittest.TestCase):
+class RepoCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.remote = Path(self.tmp.name) / "remote.git"
@@ -63,6 +63,8 @@ class VerifyRecordTest(unittest.TestCase):
         self.assertEqual("verify" in steps, p.returncode == 0)
         return p.returncode, p.stderr
 
+
+class VerifyRecordTest(RepoCase):
     def test_records_after_checks_even_when_evidence_is_committed_later(self):
         self.assertEqual(self.checks("--require-clean")[0], 0)
         self.write("work/K-1/evidence/verification.md", "# 결과\n")
@@ -145,6 +147,85 @@ class VerifyRecordTest(unittest.TestCase):
     def test_require_clean_ignores_evidence_left_by_interrupted_verify(self):
         self.write("work/K-1/evidence/verification.md", "x")
         self.assertEqual(self.checks("--require-clean")[0], 0)
+
+
+class ScopeTest(RepoCase):
+    """직전 검증 뒤 바뀐 것만 다시 판정해도 되는지 (verify-checks.py --scope)."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("branch", "main")
+        self.write("work/K-1/spec.md", "AC-01\n")
+        self.write("work/K-1/evidence/verification.md", "# 결과\n")
+        self.commit_push()
+
+    def patch(self, **over):
+        subprocess.run([sys.executable, str(SCRIPTS / "context-update.py"), "K-1", "-", "-", str(self.wt / ".greenlight-context.json"),
+                        "--patch", json.dumps({"verifyResult": {**PASS, **over}})], check=True, capture_output=True)
+
+    def change(self, rel="src.txt", text="b\n"):
+        self.write(rel, text)
+        self.commit_push(push=False)
+
+    def full(self, reason):
+        code, out = self.checks("--scope")
+        self.assertEqual((code, out["mode"]), (0, "full"), out)
+        self.assertIn(reason, out["reason"])
+
+    def test_scope_is_the_code_changed_since_the_last_verify(self):
+        self.full("기록이 없다")
+        self.patch(commit="made-up")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.wt, capture_output=True, text=True).stdout.strip()
+        self.full("바뀐 코드가 없다")
+        self.change()
+        self.change("work/K-1/plan.md", "결정 기록\n")
+        self.assertEqual(self.checks("--scope")[1], {"mode": "delta", "since": head, "files": ["src.txt"]})
+
+    def test_scope_is_full_when_nothing_can_be_carried_over(self):
+        self.patch(acMet=0, acUnverified=3)
+        self.change()
+        self.full("이어받을")
+        self.patch()
+        self.git("rm", "-q", "work/K-1/evidence/verification.md")
+        self.change(text="c\n")
+        self.full("항목별 판정")
+
+    def test_scope_for_l1_needs_everything_met(self):
+        self.git("rm", "-q", "work/K-1/evidence/verification.md")
+        self.commit_push()
+        self.write(".greenlight-context.json", json.dumps({"taskId": "K-1", "level": "L1", "completedSteps": ["impl"]}))
+        self.patch(acMet=2, acUnmet=1)
+        self.change()
+        self.full("항목별 판정")
+        self.patch()
+        self.change(text="c\n")
+        self.assertEqual(self.checks("--scope")[1]["mode"], "delta")
+
+    def test_scope_is_full_after_spec_change(self):
+        self.patch()
+        self.change("work/K-1/spec.md", "AC-01 다르게\n")
+        self.full("spec")
+
+    def test_scope_is_full_after_a_large_change(self):
+        self.patch()
+        self.change(text="x\n" * 400)
+        self.full("변경이 크다")
+
+    def test_scope_is_full_after_merging_base(self):
+        self.patch()
+        self.git("switch", "-q", "main")
+        self.change("other.txt")
+        self.git("switch", "-q", "feature/K-1")
+        self.change()
+        self.assertEqual(self.checks("--scope")[1]["mode"], "delta")   # base만 앞서간 것은 상관없다
+        self.git("merge", "-q", "--no-edit", "main")
+        self.full("main 브랜치를 합쳤다")
+
+    def test_scope_is_full_after_rewriting_history(self):
+        self.change()
+        self.patch()
+        self.git("commit", "-q", "--amend", "-m", "y")
+        self.full("재정렬")
 
 
 if __name__ == "__main__":
