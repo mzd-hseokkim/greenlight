@@ -77,14 +77,25 @@ git commit -m "feat(<TASK-ID>): <요약>"       # 버그 수정은 fix(<TASK-ID>
 
 1. **계획 대조**: plan 작업 순서(L1은 이슈 AC)를 실제 변경과 하나씩 대조한다. 빠진 항목은 마저 구현하고, 의도적으로 뺀 항목은 사유를 plan 결정 기록(L1은 Jira 코멘트)에 적는다. `testWrite.stubs`에 미구현 예외가 남아 있으면 마저 구현한다.
 2. **장부 대조**: context `ledger`의 `open` 항목을 하나씩 대조해 상태를 기록한다(`skills/_shared/ledger.md` "대조"). 장부가 없으면 건너뛴다.
-3. **이 작업의 테스트 통과**: test-write의 테스트를 한 번 더 돌린다. 실패가 남으면 완료로 처리하지 않는다.
-4. **Lint 1회**: 명령은 `skills/_shared/conventions.md` "Lint"로 정한다. 변경 파일 전체와 context `testWrite.tests`에 한 번에 실행하고, 운영 코드의 오류는 고친 뒤 1회만 재실행한다. 테스트 파일에 오류가 남으면 고치지 말고 파일·규칙을 보고한다. `NONE`이면 `"lint":{"tool":"none"}`으로 기록한다. 구현 중에는 lint를 돌리지 않는다. verify는 이 기록을 인용하지 않고 검사 명령을 따로 실행한다.
-5. **빠른 검사**: `python3 "<scripts>/verify-checks.py" "<worktree>" --quick`. exit 1이면 `outputTail`의 지적(포맷 등)을 고친다 — impl 기록이 같은 검사로 거부한다. 테스트 파일이 원인이면 고치지 말고 testDispute로 올린다. exit 2면 건너뛴다.
+3. **Lint 1회**: 명령은 `skills/_shared/conventions.md` "Lint"로 정한다. 변경 파일 전체와 context `testWrite.tests`에 한 번에 실행하고, 운영 코드의 오류는 고친 뒤 1회만 재실행한다. 테스트 파일에 오류가 남으면 고치지 말고 파일·규칙을 보고한다. `NONE`이면 `"lint":{"tool":"none"}`으로 기록한다. 구현 중에는 lint를 돌리지 않는다. verify는 이 기록을 인용하지 않고 검사 명령을 따로 실행한다.
+
+이 작업의 테스트는 Step 2의 마지막 실행 결과를 쓴다. 그 뒤에 코드를 고쳤을 때만 다시 돌리고, 실패가 남으면 완료로 처리하지 않는다. 빠른 검사(포맷 등)는 impl을 기록할 때 스크립트가 돌린다 — 거부하면 출력대로 고쳐 커밋하고, 테스트 파일이 원인이면 testDispute로 올린다.
+
+### Step 5.5: 검사 명령 (L1만)
+
+L1은 별도 검증 세션을 띄우지 않고 여기서 끝낸다. 커밋한 뒤 실행한다(Bash timeout 600000).
+
+```bash
+python3 "<scripts>/verify-checks.py" "<worktree>" --require-clean; echo "exit=$?"
+```
+- **exit 0**: Step 6·7을 하고 Step 7에서 verify까지 기록한다.
+- **exit 1**: 고쳐서 커밋하고 다시 실행한다(3회까지). 테스트가 틀렸으면 testDispute로 올린다.
+- **그 밖**(3회 실패, exit 2·3, 환경 문제)이거나 context `reopen`이 있으면 verify를 기록하지 않는다. 검증 세션이 이어서 판정한다.
 
 ### Step 6: push와 PR
 
 `Read skills/_shared/pr-body.md` 후:
-- **L1**: push 후 draft PR을 연다. "변경 내용"에 무엇을 왜 바꿨는지 3~5줄, `testWriteSkipped`가 있으면 "검증"에 그 사유.
+- **L1**: push 후 draft PR을 연다. "변경 내용"에 무엇을 왜 바꿨는지 3~5줄, "검증"에 검사 명령과 결과, 이슈 해결 판정, 직접 확인할 것, `testWriteSkipped`가 있으면 그 사유. Step 5.5를 통과했으면 "L1이라 별도 검증 세션 없음"도 적는다.
 - **L2·L3**: push 후 본문의 "계획과 달라진 점"(plan 결정 기록 요약), "테스트 기대값 변경"(context `testExpectationChanges`), "공통 문서에 옮긴 내용"을 갱신한다.
 
 ### Step 7: Jira와 context
@@ -95,6 +106,7 @@ git commit -m "feat(<TASK-ID>): <요약>"       # 버그 수정은 fix(<TASK-ID>
 - PR: <URL> (draft)
 - 계획과 달라진 점: 없음 | <요약>
 - 이 작업의 테스트: <n>/<n> 통과
+- 검사: <명령> 통과   (L1만)
 ```
 
 ```bash
@@ -103,6 +115,14 @@ python3 "$CTX_UPDATE_PY" <TASK-ID> impl "-" \
     --patch '{"activeRole":null,"implSelfCheck":{"planMatched":"<n>/<m>","tests":"<통과>/<전체>","lint":{"tool":"<도구명|none>","files":<N>,"errors":<N>,"warnings":<N>}},"knowledgeTransfer":"<옮긴 문서 목록 | 없음>"}'
 ```
 출력의 `completedSteps=[...]`가 갱신 결과다 — 파일을 다시 Read하지 않는다.
+
+**L1이고 Step 5.5가 exit 0이면** push한 뒤 이어서 verify를 기록한다(Jira 코멘트는 더 쓰지 않는다).
+```bash
+python3 "$CTX_UPDATE_PY" <TASK-ID> verify "-" \
+    "<worktree>/.greenlight-context.json" "<repoRoot>/.greenlight-context.json" \
+    --patch '{"verifyResult":{"result":"검증 통과","acMet":<n>,"acTotal":<n>,"acUnverified":<n>,"acUnmet":0,"criticalCount":0,"issueResolved":"<resolved|unverified|n/a>","warnings":[],"manualChecks":["<직접 확인할 것 한 줄>", …]}}'
+```
+`acMet`에는 실행해서 확인한 수용 조건만 센다. 나머지는 `acUnverified`다. `issueResolved`는 이슈의 재현 절차를 실제로 밟아 기대 동작을 봤으면 `resolved`, 재현 절차가 없으면 `n/a`, 그 밖은 `unverified`다. 미확인이 있으면 `manualChecks`에 사람이 밟을 절차를 적는다. 충족하지 못한 조건이 있으면 기록하지 않는다.
 
 ```
 ---
@@ -115,6 +135,6 @@ python3 "$CTX_UPDATE_PY" <TASK-ID> impl "-" \
 
 **Progress**: init → start → approach(L2·L3) → test-write → **impl ✓** → verify → pr → done
 
-**Next**: `/greenlight verify <TASK-ID>` — 새 세션에서 수용 조건별로 검증합니다
+**Next**: `/greenlight verify <TASK-ID>` — 새 세션에서 수용 조건별로 검증합니다   (verify까지 기록한 L1이면: diff를 확인한 뒤 `gh pr ready <번호>`로 리뷰를 요청하세요)
 ---
 ```

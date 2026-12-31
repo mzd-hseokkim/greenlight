@@ -259,6 +259,19 @@ class CommandTest(unittest.TestCase):
         self.assertEqual([x[:2] for x in calls[2:3]], [("DELETE", "/rest/api/2/attachment/1")])
         self.assertEqual(out, [{"file": "MAE-1.spec.md", "id": "9"}])
 
+    def test_long_comment_is_rejected_unless_asked(self):
+        body = lambda n: "## Verification\n" + "- x\n" * n + "\n---\nVerified by greenlight-reviewer"
+        for text in (body(6), "가" * 801):
+            c, calls = self._client([])
+            with self.assertRaisesRegex(SystemExit, "코멘트가 길다"):
+                m.COMMANDS["comment"](c, ["MAE-1", text], {})
+            self.assertEqual(calls, [])
+        for text, opt in ((body(5), []), (body(6), ["--long"])):
+            c, calls = self._client([{"id": "1", "created": "now"}])
+            _, a, o = m.parse_argv(["comment", "MAE-1", text, *opt])
+            m.COMMANDS["comment"](c, a, o)
+            self.assertEqual(len(calls), 1)
+
     def test_comment_rejects_approval_token(self):
         c, calls = self._client([])
         with self.assertRaises(SystemExit):

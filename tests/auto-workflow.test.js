@@ -102,6 +102,15 @@ test('test-write: L2·L3는 opus, L1은 sonnet으로 쓰고 구현은 sonnet이�
   assert.deepEqual(await models('L1'), { 'test-write': 'sonnet', impl: 'sonnet', verify: 'sonnet' })
 })
 
+test('impl: L1만 구현 세션의 verify 기록으로 끝나고, 기록이 없으면 검증 세션을 띄운다', async () => {
+  const go = (level, steps) => run({ level, completedSteps: ['start', 'approach', 'test-write'] }, (step) => (step === 'verify' ? verify({}, true) : ok(step, { completedStepsAfter: steps })))
+  const l1 = await go('L1', ['impl', 'verify'])
+  assert.equal(l1.result.status, 'completed')
+  assert.deepEqual(l1.steps, ['impl'])
+  assert.deepEqual((await go('L1', ['impl'])).steps, ['impl', 'verify'])
+  assert.deepEqual((await go('L2', ['impl', 'verify'])).steps, ['impl', 'verify'])
+})
+
 test('test-write: L1은 승인 확인 없이 진행한다', async () => {
   const r = await run({ level: 'L1', completedSteps: ['start'] }, (step) => (step === 'verify' ? verify({}, true) : ok(step, { gateStatus: 'not_required' })))
   assert.equal(r.result.status, 'completed')

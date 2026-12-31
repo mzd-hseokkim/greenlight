@@ -10,7 +10,8 @@ Subcommands (MCP 도구 1:1):
     find [--mine] [--open] [--parent KEY] [--type T] [--text 글] [--sprint ID] [--sort priority|created|status] [--project P] [--limit N]
                                        조건으로 검색 (압축 목록, 조건은 모두 AND). JQL을 모르는 PMS에서도 쓸 수 있는 형식
     children <KEY>                     하위작업 전부 [{key, summary, done, labels, blockers: [{key, done}], children: [{key, done}]}]
-    comment <KEY> <markdown|-|@file>   코멘트 추가 (markdown → wiki markup 변환, v2 API)
+    comment <KEY> <markdown|-|@file> [--long]   코멘트 추가 (markdown → wiki markup 변환, v2 API). 제목·서명을 빼고 5줄·800자까지.
+                                       사용자가 긴 코멘트를 요청했을 때만 --long
     transitions <KEY>                  가능한 전이 목록 [{id,name}]
     transition <KEY> <id|name|@progress|@review|@done>   상태 전이 (name도 허용 — transitions에서 매칭).
                                        @역할은 진행 중·검토 중·완료에 해당하는 상태를 찾고, 이미 그 상태면 그대로 둔다
@@ -464,9 +465,23 @@ def parse_fixes(body: str) -> list[str]:
     return out
 
 
+COMMENT_LINES, COMMENT_CHARS = 5, 800
+_NOT_CONTENT = re.compile(r"#{1,6}\s|-{3,}$|(Verified|Checked) by ")
+
+
+def _check_length(text: str) -> None:
+    lines = [s for s in map(str.strip, text.splitlines()) if s and not _NOT_CONTENT.match(s)]
+    chars = sum(map(len, lines))
+    if len(lines) > COMMENT_LINES or chars > COMMENT_CHARS:
+        raise SystemExit(f"pms-cli: 코멘트가 길다 ({len(lines)}줄, {chars}자. 제목·서명을 빼고 {COMMENT_LINES}줄·{COMMENT_CHARS}자까지). "
+                         "결정과 행동에 필요한 것만 남기고 나머지는 PR이나 산출물 링크로 대신한다. 사용자가 긴 코멘트를 요청했으면 --long")
+
+
 def cmd_comment(c: Client, a: list[str], opt: dict):
     key = _arg(a, 0, "KEY")
     text = _read_text_arg(_arg(a, 1, "markdown"))
+    if opt.get("short"):
+        _check_length(text)
     body = c.pms.render(c, text)
     seen = c.pms.visible(body)
     if any(_APPROVAL_RE.search(t) for t in (text, seen)):
@@ -478,6 +493,11 @@ def cmd_comment(c: Client, a: list[str], opt: dict):
     if any(_FIX_LIKE_RE.search(t) for t in (text, seen)):
         raise SystemExit("pms-cli: `FIX`로 시작하는 줄이 든 코멘트는 쓸 수 없다 — 수정 요청은 사람이 직접 남긴다. 알릴 내용이면 다른 말로 시작한다")
     return c.pms.add_comment(c, key, body)
+
+
+def cmd_comment_short(c: Client, a: list[str], opt: dict):
+    """명령줄의 comment. 에이전트가 쓰는 글이라 분량을 본다 — 질문·수정 답글은 cmd_comment를 바로 부른다."""
+    return cmd_comment(c, a, {**opt, "short": not opt.get("long")})
 
 
 def _ts(value: str | None):
@@ -955,7 +975,7 @@ def cmd_config(c, a: list[str], opt: dict):
 
 
 COMMANDS = {
-    "get": cmd_get, "search": cmd_search, "find": cmd_find, "children": cmd_children, "comment": cmd_comment, "transitions": cmd_transitions,
+    "get": cmd_get, "search": cmd_search, "find": cmd_find, "children": cmd_children, "comment": cmd_comment_short, "transitions": cmd_transitions,
     "transition": cmd_transition, "url": cmd_url, "whoami": cmd_whoami, "assign": cmd_assign, "update": cmd_update,
     "create": cmd_create, "link": cmd_link, "epic-link": cmd_epic_link, "boards": cmd_boards,
     "sprints": cmd_sprints, "active-sprints": cmd_active_sprints, "projects": cmd_projects, "link-types": cmd_link_types, "attach": cmd_attach,
@@ -981,7 +1001,7 @@ def parse_argv(argv: list[str]) -> tuple[str, list[str], dict]:
     cmd, positional, opt = argv[0], [], {}
     it = iter(argv[1:])
     for tok in it:
-        if tok in ("--raw", "--artifact", "--all", "--mine", "--open"):
+        if tok in ("--raw", "--artifact", "--all", "--mine", "--open", "--long"):
             opt[tok[2:]] = True
         elif tok in ("--fields", "--limit", "--ctx", "--parent", "--type", "--text", "--sprint", "--sort", "--pms", "--project"):
             opt[tok[2:]] = next(it, None)

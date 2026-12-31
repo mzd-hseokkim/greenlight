@@ -75,6 +75,7 @@ git diff --name-only <base>..HEAD
 ### 4. 독립 검증 (코드 품질)
 1차 입력은 `git diff <base>..HEAD` 본문이다. 변경 파일 전문은 맥락이 필요할 때만 읽고, 읽었으면 적는다.
 - 보안(injection, XSS, 하드코딩된 credentials), 에러 처리 누락, 동시성·트랜잭션 경계, 네이밍 일관성, 불필요한 복잡도
+- 이슈, 수용 조건, plan으로 설명되지 않는 변경(인접 코드 정리, 요청에 없는 옵션·추상화)은 Warning(`category: out-of-scope`)
 - 억제 주석·분석 제외 설정 추가는 Critical(CQ-COM-AGT-001). 단 프로젝트 `AGENTS.md`가 허용한 형식(예: 사유를 단 한 줄 억제)이고 PR 본문에 적혀 있으면 Info
 - 특정 테스트 값만 통과시키는 분기·하드코딩은 Critical
 - 껍데기 커밋(`git log --format=%h --grep='^chore(<KEY>): 인터페이스 껍데기' <base>..HEAD`)이 있으면 `git show <그 커밋>`을 본다. 시그니처와 미구현 예외 외의 것(로직, 상수·기본값 반환, 기존 코드·기존 시그니처 변경)이 있으면 Critical — 테스트 작성 세션은 구현하지 않는다. HEAD의 그 심볼에 미구현 예외가 남아 있으면 Critical
