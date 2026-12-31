@@ -35,6 +35,11 @@ def headless() -> bool:
     return "1" in (os.environ.get("GREENLIGHT_HEADLESS"), os.environ.get("JIRA_TASK_HEADLESS"))
 
 
+def external_test_writer() -> bool:
+    """테스트 작성을 외부 실행기가 띄운 세션에 맡기는가 (docs/run-log/README.md "테스트 작성 세션 분리")."""
+    return os.environ.get("GREENLIGHT_EXTERNAL_TEST_WRITER") == "1"
+
+
 # 승인자 표에 없는 이슈 담당자. gh 계정을 모르므로 login 자리에 이 이름을 쓴다 (GitHub 계정이 될 수 없는 글자라 멘션되지 않는다)
 ASSIGNEE = "이슈 담당자"
 

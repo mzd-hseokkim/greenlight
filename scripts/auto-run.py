@@ -24,6 +24,9 @@ end: 테스트 이견(test_dispute)과 결정 요청(awaiting_decision), 검증 
     Jira에 올리고, run-log를 남기고, 잠금을 푼다. 출력 {result, open, approveLine, notes, runLog}.
     사람이 "테스트를 고친다"고 답하면 다음 begin이 test-write부터 다시 돌게 단계 기록을 지운다.
 
+GREENLIGHT_EXTERNAL_TEST_WRITER=1: 테스트 작성 에이전트를 부르지 않고 context `testWriteRequest`를 남긴 뒤 test_write_needed로 끝낸다.
+    begin은 요청의 `result`나 사람의 답을 읽어 멈춘 단계에 판정을 넘기고, 결과가 없으면 test_write_needed를 다시 준다.
+
 sync-base: 구현 전 브랜치를 origin/<base>(--stack-on이면 앞 태스크 브랜치) 위로 옮기고, 이미 push한 브랜치면 push까지 한다.
     끝까지 못 하면 원래 커밋으로 되돌린다. 출력 {status, reason?}:
     synced(맞췄거나 이미 최신) / skipped(테스트 커밋이 있거나 커밋하지 않은 변경이 있다. 그대로 진행해도 된다)
@@ -259,6 +262,8 @@ def apply_rulings(key: str, files: list[str], ctx: dict) -> None:
         a = q.get("answer")
         if q.get("artifact") not in ("test-dispute", "decision", "verify-stuck", "verify-warnings") or not a or q.get("appliedAt"):
             continue
+        if q["artifact"] == "test-dispute" and gln.external_test_writer():   # apply_test_answers가 반영한다
+            continue
         ts = upd._now_utc_iso()
         first, second = (o["label"] for o in q["options"][:2])
         remove, ledger, extra = None, None, {}
@@ -337,6 +342,7 @@ def to_question(key: str, ctx_file: Path, result: dict, notes: list[str]) -> dic
     else:
         artifact, field, lead, options = RULINGS[status]
         detail = str(result.get(field) or "사유 미보고").strip()
+        more = {"disputeKind": result["testDisputeKind"]} if result.get("testDisputeKind") else {}
     stage = result.get("stage") or "verify-fix"
     q = {"artifact": artifact, "stage": stage, "class": "blocking", "classReason": "답에 따라 다시 할 단계가 달라진다",
          "text": lead + detail, "options": options, **({"items": left} if left else {}), **more}
@@ -359,6 +365,143 @@ def brief(questions: list[dict]) -> list[dict]:
 
 def stage_of(questions: list[dict]) -> str:
     return next((s for q in questions for s in (q.get("stage"), q.get("artifact")) if s in STAGES), "approach")
+
+
+# ---------------------------------------------------------------- 외부 테스트 작성 세션 (GREENLIGHT_EXTERNAL_TEST_WRITER=1)
+# 계약은 docs/run-log/README.md "테스트 작성 세션 분리". testWriteRequest는 처리할 요청 하나, testRulings는 멈춘 단계별 판정 횟수와 마지막 판정이다.
+
+RULED = {   # kind → (fixed, upheld)
+    "dispute": ("테스트 작성 세션이 테스트를 고쳤다", "테스트 작성 세션은 테스트가 맞다고 봤다"),
+    "missing-test": ("테스트 작성 세션이 빠진 테스트를 더했다", "테스트 작성 세션은 그 테스트가 이미 있다고 봤다"),
+    "cleanup": ("테스트 작성 세션이 테스트 파일을 정리했다", "테스트 작성 세션은 테스트 파일을 정리하지 않는다고 봤다"),
+}
+
+
+def tests_ruled(ctx: dict) -> bool:
+    """테스트 작성 세션이 할 일을 끝냈거나 질문을 남겼는가 — auto를 다시 실행할 신호."""
+    req = ctx.get("testWriteRequest")
+    return not req or bool(req.get("result")) or bool(open_questions(ctx))
+
+
+def request_tests(key: str, files: list[str], kind: str, stage: str, items: list[str], head: str | None = None,
+                  patch: dict | None = None, **more) -> dict:
+    """테스트 작성 요청을 context에 남긴다. verify 기록이 남아 있으면 테스트 커밋이 막히므로 함께 지운다."""
+    ctx, ts, patch = read_ctx(Path(files[0])), upd._now_utc_iso(), patch or {}
+    rulings = patch.get("testRulings", ctx.get("testRulings")) or {}
+    req = {"id": f"TW-{uuid.uuid4().hex[:8]}", "kind": kind, "stage": stage, "items": items,
+           "head": head or _git(Path(files[0]).parent, "rev-parse", "HEAD") or None,
+           "round": (rulings.get(stage) or {}).get("count", 0) + 1, "requestedAt": ts, **{k: v for k, v in more.items() if k == "questionId"}}
+    remove = ["verify"] if "verify" in (ctx.get("completedSteps") or []) else None
+    upd.update_context(files[0], key, "-", "-", ts, {**patch, "testWriteRequest": req, "activeRole": None}, remove, questions=more.get("questions"))
+    for f in files[1:] if remove else []:
+        upd.update_context(f, key, "-", "-", ts, remove_steps=remove)
+    return req
+
+
+def settle_tests(key: str, files: list[str], stage: str, kind: str, text: str, upheld: bool, rulings: dict, questions: list[dict] | None = None) -> None:
+    """판정을 멈춘 단계에 넘길 수 있게 남기고 요청을 지운다. 실행이 끊겨도 다음 실행이 같은 판정을 넘긴다."""
+    count = (rulings.get(stage) or {}).get("count", 0) + 1
+    upd.update_context(files[0], key, "-", "-", upd._now_utc_iso(),
+                       {"testWriteRequest": None, "testRulings": {**rulings, stage: {"count": count, "upheld": kind if upheld else None, "ruling": text}}},
+                       questions=questions)
+
+
+def take_test_result(key: str, files: list[str], ctx: dict) -> None:
+    req = ctx.get("testWriteRequest") or {}
+    res = req.get("result")
+    if not res:
+        return
+    fixed = res["ruling"] == "fixed"
+    text = RULED[req["kind"]][0 if fixed else 1]
+    if fixed:
+        text += f" ({res['commit'][:7]}): {'; '.join(res['changes'])}"
+    if res.get("reason"):
+        text += f" — {res['reason']}"
+    settle_tests(key, files, req["stage"], req["kind"], text, not fixed, ctx.get("testRulings") or {})
+
+
+def fixes_test(q: dict) -> bool | None:
+    """고른 선택지가 테스트를 고치는 것인가. 글로 쓴 답이거나 표시가 없으면 None — 테스트 작성 세션이 판단한다."""
+    i = next((i for i, o in enumerate(q["options"]) if o["label"] == q["answer"]["choice"]), None)
+    if i is None or q["artifact"] == "test-dispute":
+        return None if i is None else i == 0
+    return q["options"][i].get("fixesTest")
+
+
+def apply_test_answers(key: str, files: list[str], ctx: dict) -> None:
+    """test-write가 끝난 뒤 테스트를 두고 물은 질문의 답을 요청이나 판정으로 바꾼다 (질문마다 한 번)."""
+    steps = ctx.get("completedSteps") or []
+    if "test-write" not in steps:
+        return
+    later = max(ctx.get("implAt") or "", ctx.get("verifyAt") or "")   # 이 뒤에 답한 것만 — 앞의 답은 그 단계가 이미 따랐다
+    qs = [q for q in ctx.get("questions") or [] if q.get("answer") and not q.get("appliedAt") and (
+        q.get("artifact") == "test-dispute"
+        or q.get("artifact") == "test-write" and (q.get("askedAt") or "") >= (ctx.get("test-writeAt") or "") and (q.get("answeredAt") or "~") >= later)]
+    if not qs:
+        return
+    req = ctx.get("testWriteRequest") or {}
+    kind = req.get("kind") or next((q["disputeKind"] for q in qs if q.get("disputeKind")), "dispute")
+    stage = req.get("stage") or ("verify-fix" if "impl" in steps else "impl")
+    rulings = dict(ctx.get("testRulings") or {})
+    if any(q["artifact"] == "test-dispute" for q in qs):
+        rulings.pop(stage, None)   # 상한에 닿아 사람이 정했다 — 다시 처음부터 센다
+    done = [{"id": q["id"], "appliedAt": upd._now_utc_iso()} for q in qs]
+
+    def said(q: dict) -> str:
+        return q["answer"]["choice"] + (f" ({q['answer']['note']})" if q["answer"].get("note") else "")
+
+    todo = [q for q in qs if fixes_test(q) is not False]
+    if not todo:
+        text = "; ".join(f"{q['id']} {said(q)}" for q in qs)
+        settle_tests(key, files, stage, kind, f"작업 담당자가 테스트를 그대로 두기로 했다 — {text}", True, rulings, done)
+        return
+    root, asked = Path(files[0]).parent, todo[0].get("askedAt")
+    # 기준은 물은 때의 커밋이다. 답하기 전에 사람이 직접 고쳐 둔 커밋도 고친 것으로 센다
+    head = req.get("head") or (_git(root, "rev-list", "-1", f"--before={asked}", "HEAD") if asked else "")
+    request_tests(key, files, kind, stage, [*(req.get("items") or []), *(f"{q['id']}. {q['text']} → 작업 담당자의 답: {said(q)}" for q in qs)],
+                  head, {"testRulings": rulings or None}, questionId=todo[0]["id"], questions=done)
+
+
+def plan_block(key: str, ctx: dict, level: str | None) -> dict | None:
+    """처음 쓰는 테스트를 맡기기 전에 계획 승인을 확인한다. 막히면 그 결과를 돌려준다."""
+    if level == "L1" or ctx.get("planApproval"):
+        return None
+    try:
+        code, out = _load("sdlc-gate.py").check(key, "plan", level, None)
+    except Exception as e:
+        return {"status": "aborted", "failedStage": "test-write", "retryable": True, "reason": f"승인 확인 오류: {e}"}
+    if code == 0:
+        return None
+    why = [*(out.get("decisionErrors") or []), *(f"@{r['by']} {r['sha']}: {r['reason']}" for r in out.get("rejected") or []), out.get("howto")]
+    return {"status": "awaiting_approval", "stage": "test-write", "artifact": "spec·plan" if level == "L2" else "plan",
+            "awaitingKind": "approval", "gateDetail": " / ".join(w for w in why if w) or None}
+
+
+def hand_over_tests(key: str, files: list[str], level: str | None, want: dict | None = None) -> dict | None:
+    """테스트 작성 세션을 기다려야 하면 그 결과를 돌려준다. want는 workflow가 방금 올린 요청 {kind, stage, items}."""
+    ctx = read_ctx(Path(files[0]))
+    steps, req = ctx.get("completedSteps") or [], ctx.get("testWriteRequest")
+    if "test-write" not in steps:
+        if "start" not in steps or level != "L1" and "approach" not in steps:
+            return None
+        blocked = plan_block(key, ctx, level)
+        if blocked:
+            return blocked
+        if not req or req["kind"] != "initial":
+            req = request_tests(key, files, "initial", "test-write", (ctx.get("pendingTestDispute") or {}).get("items") or [])
+    elif want:
+        req = request_tests(key, files, **want)
+    if not req:
+        return None
+    return {"status": "test_write_needed", "stage": req["stage"], "testWriteRequest": req, "reason": "; ".join(req["items"]) or None}
+
+
+def save_resume(key: str, files: list[str], resume: dict) -> None:
+    """끝내지 못한 수정의 항목과 횟수를 남긴다 — 다음 실행이 재검증 없이 수정부터 잇는다."""
+    ts = upd._now_utc_iso()
+    upd.update_context(files[0], key, "-", "-", ts, {
+        "pendingFix": {"items": resume["fixItems"], "requestedAt": ts, "checksFailed": bool(resume.get("checksFailed"))},
+        "fixAttempts": resume.get("fixAttempts") or None})
 
 
 # ---------------------------------------------------------------- Jira와 PR의 수정 요청
@@ -529,6 +672,7 @@ def begin(key: str, ctx_file: Path, opt: dict) -> dict:
         now = read_ctx(ctx_file)
         result = {"status": status, "completedSteps": now.get("completedSteps") or [], "level": level, "prUrl": None, **extra}
         return {"ready": False, "result": result, "open": brief(open_questions(now)), "notes": notes,
+                **({"approveLine": approve_line(key, result, root)} if status == "awaiting_approval" else {}),
                 "runLog": write_log(key, result, now, root)}
 
     lock = lock_path(root)
@@ -566,6 +710,12 @@ def begin(key: str, ctx_file: Path, opt: dict) -> dict:
             if mine and not opt["no_ask"] and not headless():
                 return {"ready": False, "ask": brief(mine), "open": brief(waiting), "notes": notes}
             return stop("awaiting_answers", stage=stage_of(waiting), awaitingKind="answers")
+        external = gln.external_test_writer()
+        if external:
+            take_test_result(key, files, read_ctx(ctx_file))
+            apply_test_answers(key, files, read_ctx(ctx_file))
+        elif ctx.get("testWriteRequest"):   # 끄고 이어 가면 남은 요청은 쓰지 않는다. 같은 이견이 다시 올라온다
+            upd.update_context(files[0], key, "-", "-", upd._now_utc_iso(), {"testWriteRequest": None})
         apply_rulings(key, files, read_ctx(ctx_file))
         ctx = read_ctx(ctx_file)
         items = list(dict.fromkeys([*((ctx.get("pendingFix") or {}).get("items") or []), *opt["fix"]]))
@@ -576,12 +726,17 @@ def begin(key: str, ctx_file: Path, opt: dict) -> dict:
                 return stop("handed_over", stage="verify")
             upd.update_context(files[0], key, "-", "-", upd._now_utc_iso(), {"handedOver": None, "fixAttempts": None})
             ctx = read_ctx(ctx_file)
+        needed = hand_over_tests(key, files, level) if external and not opt["stop_after"] else None
+        if needed:
+            return stop(**needed)
         keep = True
         return {"ready": True, "token": token, "notes": notes, "args": {
             "taskId": key, "worktreePath": root.as_posix(), "completedSteps": ctx.get("completedSteps") or [],
             "level": level, "ctxFiles": files, "scriptsDir": Path(__file__).resolve().parent.as_posix(), "fixItems": items,
             "fixAttempts": ctx.get("fixAttempts") or 0, "stopAfter": opt["stop_after"],
-            "testDisputes": (ctx.get("pendingTestDispute") or {}).get("items") or []}}
+            "testDisputes": (ctx.get("pendingTestDispute") or {}).get("items") or [],
+            **({"externalTestWriter": True, "testRulings": ctx.get("testRulings") or {},
+                "checksFailed": bool((ctx.get("pendingFix") or {}).get("checksFailed"))} if external else {})}}
     finally:
         if not keep:
             release(lock, token)
@@ -603,6 +758,17 @@ def end(key: str, ctx_file: Path, token: str | None, text: str) -> dict:
         verified = result["status"]   # 경고를 묻느라 답변 대기로 바뀌어도 재검증은 통과한 것이다
         if verified == "completed":
             result = recall(result, read_ctx(ctx_file))
+        resume, want = result.pop("resume", None), result.pop("testWriteRequest", None)
+        if resume and resume.get("fixItems"):
+            save_resume(key, ctx_files(root, read_ctx(ctx_file), ctx_file), resume)
+        if verified == "test_write_needed":
+            now = read_ctx(ctx_file)
+            if not want or want.get("kind") not in ("initial", *RULED) or want["kind"] != "initial" and not (want.get("items") and result.get("stage") in ("impl", "verify-fix")):
+                needed = {"status": "aborted", "failedStage": result.get("stage"), "retryable": True, "reason": "테스트 작성 요청의 내용이 없다"}
+            else:
+                needed = hand_over_tests(key, ctx_files(root, now, ctx_file), now.get("level") or result.get("level"),
+                                         {"kind": want["kind"], "stage": result["stage"], "items": want["items"]} if want["kind"] != "initial" else None)
+            result = {**result, **(needed or {"status": "aborted", "retryable": True, "reason": "test-write가 이미 기록돼 있다"})}
         result = to_question(key, ctx_file, result, notes)
         if result["status"] == "awaiting_answers":
             publish(key, ctx_file, root, notes)

@@ -29,6 +29,9 @@ const {
   fixItems = [],                // 검증 뒤 작업 담당자가 고치라고 한 항목 — launcher가 직접 고치지 않고 fix 단계로 넘긴다
   fixAttempts: priorFixAttempts = 0,   // 끊긴 실행까지 합쳐 검증 미통과로 고친 횟수
   stopAfter = null,             // 'approach'면 구현으로 넘어가지 않고 멈춘다 (loop plan — build가 base를 맞춘 뒤 잇는다)
+  externalTestWriter = false,   // true면 테스트 작성 에이전트를 부르지 않고 test_write_needed로 끝낸다 (docs/run-log/README.md "테스트 작성 세션 분리")
+  testRulings = {},             // 외부 테스트 작성 세션의 판정 — 멈춘 단계별 {count, upheld: 종류|null, ruling}
+  checksFailed: priorChecksFailed = false,   // 이어 받은 수정이 검사 명령 실패에서 왔는가
   testDisputes = [],            // 사람이 "테스트를 고친다"고 답한 이견 — 다시 도는 test-write에 그대로 넘긴다
 } = args
 
@@ -58,11 +61,14 @@ const STAGE_SCHEMA = {
   },
 }
 
+const KIND_PROPERTY = externalTestWriter ? { testDisputeKind: { type: ['string', 'null'], enum: ['dispute', 'missing-test', 'cleanup', null] } } : {}
+
 const IMPL_SCHEMA = {
   type: 'object',
   required: STAGE_SCHEMA.required,
   properties: {
     ...STAGE_SCHEMA.properties,
+    ...KIND_PROPERTY,
     testDispute: { type: ['string', 'null'] },      // 테스트 자체가 틀렸다는 판단이면 사유 (테스트는 고치지 않는다)
   },
 }
@@ -137,6 +143,7 @@ const FIX_SCHEMA = {
     converged: { type: 'boolean' },                 // inner sensor loop이 green으로 끝났는가
     innerLoopIterations: { type: 'integer' },
     sensorSummary: { type: ['string', 'null'] },    // 미수렴 시 마지막 센서 출력 요약
+    ...KIND_PROPERTY,
     checksExit: { type: ['integer', 'null'] },      // 마지막 verify-checks.py exit code, 돌리지 않았으면 null
     testDispute: { type: ['string', 'null'] },      // 테스트 자체가 틀렸다는 판단이면 사유 (테스트는 고치지 않는다)
   },
@@ -298,7 +305,15 @@ if (stopAfter === 'approach') return { status: 'plan_ready', stage: 'approach', 
 // 테스트가 틀리면 구현 세션이 고칠 수 없어 이견·질문으로 번진다 — L2·L3는 verify처럼 opus로 쓴다
 const testModel = () => (level === 'L1' ? 'sonnet' : 'opus')
 
+// 테스트 작성을 외부 세션에 맡기고 끝낸다. auto-run.py end가 요청을 context에 남기고, 결과가 오면 다음 begin이 멈춘 단계부터 잇는다.
+// resume은 끝내지 못한 수정 {fixItems, fixAttempts, checksFailed} — verify-fix에서 멈췄을 때만
+const needTests = (stage, kind, items, resume) => ({ status: 'test_write_needed', stage, testWriteRequest: { kind, items }, ...(resume ? { resume } : {}), ...base() })
+const kindLine = externalTestWriter
+  ? ` testDisputeKind에는 종류를 적어라: 기대값이나 확인하는 동작이 틀렸으면 "dispute", 테스트를 더해야 하면 "missing-test", 테스트 파일의 린트·타입·안 쓰는 코드만 정리하면 되면 "cleanup".`
+  : ''
+
 if (!done.has('test-write')) {
+  if (externalTestWriter) return needTests('test-write', 'initial', testDisputes)
   const g = await runStage(
     'test-write',
     testModel(),
@@ -353,16 +368,19 @@ const disputeLines = (dispute) => [
 const rulingText = (t) => (t.fixed
   ? `테스트 작성 세션이 테스트를 고쳤다 (${t.r.disputeCommit})`
   : `테스트 작성 세션은 테스트가 맞다고 봤다 — ${t.r.disputeReason || '근거 미보고'}`)
-let rulings = 0
-let upheld = false
-let ruling = testDisputes.length ? '작업 담당자가 테스트를 고치기로 정했고 test-write가 다시 돌았다' : null
+// 외부 세션이 판정하면 판정한 종류와 같은 이견만 되풀이로 본다 — 린트 정리를 거절당한 뒤의 기대값 이견은 다른 이견이다
+const repeated = (was, kind) => (externalTestWriter ? was === kind : was)
+const implRuling = testRulings.impl || {}
+let rulings = implRuling.count || 0
+let upheld = implRuling.upheld || false
+let ruling = implRuling.ruling || (testDisputes.length ? '작업 담당자가 테스트를 고치기로 정했고 test-write가 다시 돌았다' : null)
 while (!done.has('impl')) {
   const g = await runStage(
     'impl',
     'sonnet',
     skillStagePrompt('impl', [
       `3. draft PR URL을 prUrl로 반환하라.`,
-      `4. 테스트가 틀렸다고 판단하면 질문으로 기록하지 말고 어느 테스트가 왜 틀렸는지 testDispute에 적고, activeRole을 null로 지운 뒤 result=failed로 반환하라. 하던 구현은 되돌리지 않는다.`,
+      `4. 테스트가 틀렸다고 판단하면 질문으로 기록하지 말고 어느 테스트가 왜 틀렸는지 testDispute에 적고, activeRole을 null로 지운 뒤 result=failed로 반환하라. 하던 구현은 되돌리지 않는다.${kindLine}`,
       ...(ruling ? [`5. 앞서 올라온 테스트 이견의 판정: ${ruling}. 같은 이견을 다시 올리지 말고 이어서 구현하라. 그래도 구현할 수 없을 때만 판정과 어긋나는 이유를 testDispute에 적는다.`] : []),
     ].join('\n')),
     'Impl',
@@ -371,7 +389,9 @@ while (!done.has('impl')) {
   if (g.decision) return awaitDecision('impl', g.decision)
   if (g.awaitingAnswers) return awaitAnswers('impl')
   if (g.r && g.r.testDispute) {
-    if (upheld || rulings >= MAX_RULINGS) return { status: 'test_dispute', stage: 'impl', testDispute: `${g.r.testDispute}\n앞선 판정: ${ruling}`, ...base() }
+    const kind = g.r.testDisputeKind || 'dispute'
+    if (repeated(upheld, kind) || rulings >= MAX_RULINGS) return { status: 'test_dispute', stage: 'impl', testDispute: `${g.r.testDispute}\n앞선 판정: ${ruling}`, ...(externalTestWriter ? { testDisputeKind: kind } : {}), ...base() }
+    if (externalTestWriter) return needTests('impl', kind, [g.r.testDispute])
     const t = await testSession(disputeLines(g.r.testDispute))
     if (t.stop) return t.stop
     rulings += 1
@@ -441,7 +461,7 @@ function fixPrompt(unmet, checksFailed, attempt, testRuling) {
     `"${worktreeCtx}"의 questions에 artifact가 "verify-fix"·"test-dispute"·"decision"이고 answer가 있는 항목은 사람이 정한 답이다 — 그대로 따른다.`,
     `항목이 spec의 수용 조건이나 "범위 밖"과 어긋나는 요청이면 고치지 말고 decisionNeeded에 "무엇을 → 무엇으로, 이유"를 적어 result=failed로 반환하라.`,
     `항목이 "커밋하지 않은 파일"이면 이 작업에 필요한 파일은 C에서 커밋하고, 실행 중 생긴 산출물이면 지운다. 어느 쪽인지 모르면 지우지 말고 질문으로 남긴다.`,
-    `테스트 자체가 틀렸거나 테스트를 더해야 고칠 수 있으면 고치지 말고 testDispute에 어느 테스트가 왜 그런지 적고 result=failed로 반환하라.`,
+    `테스트 자체가 틀렸거나 테스트를 더해야 고칠 수 있으면 고치지 말고 testDispute에 어느 테스트가 왜 그런지 적고 result=failed로 반환하라.${kindLine}`,
     testRuling ? `앞선 판정: ${testRuling}. 테스트가 없다는 항목은 그 테스트가 통과하면 끝난 것이다 — 실패하면 구현을 고쳐 통과시킨다. 같은 이견을 다시 올리지 말고, 그래도 고칠 수 없을 때만 판정과 어긋나는 이유를 testDispute에 적는다.` : ``,
     `프로젝트 표준을 따른다 — 루트와 수정 파일 폴더의 AGENTS.md(또는 CLAUDE.md)가 정한 설계·코딩 규칙. 기존 코드가 표준과 다르면 그 방식을 옮기지 않는다.`,
     `억제 주석·분석 제외 설정 추가 금지(프로젝트 AGENTS.md가 허용한 형식이면 그대로 쓰고 PR 본문에 적는다). 특정 테스트 값만 통과시키는 분기 금지.`,
@@ -474,9 +494,10 @@ let lastMetrics = null
 let fixList = fixItems
 let fixFirst = fixItems.length > 0   // 검증 뒤 수정 요청이면 fix부터 하고 재검증한다
 let recheck = false                  // 수치와 기록이 어긋나 한 번 더 검증하는 중인가
-let testSessions = 0                 // 검증 구간에서 테스트 작성 세션을 부른 횟수
-let testRuling = null                // 그 세션의 판정 — 수정과 재검증에 넘긴다
-let testUpheld = false
+const fixRuling = testRulings['verify-fix'] || {}
+let testSessions = fixRuling.count || 0        // 검증 구간에서 테스트 작성 세션을 부른 횟수
+let testRuling = fixRuling.ruling || null      // 그 세션의 판정 — 수정과 재검증에 넘긴다
+let testUpheld = fixRuling.upheld || false
 
 while (!done.has('verify')) {
   let m = lastMetrics
@@ -521,7 +542,8 @@ while (!done.has('verify')) {
 
     // 빠진 테스트는 수정 세션이 쓸 수 없다 — 테스트 작성 세션이 먼저 더한다
     const missing = g.r.missingTests || []
-    if (missing.length && testSessions < MAX_RULINGS) {
+    if (missing.length && testSessions < MAX_RULINGS && !(externalTestWriter && repeated(testUpheld, 'missing-test'))) {
+      if (externalTestWriter) return needTests('verify-fix', 'missing-test', missing, { fixItems: fixList, fixAttempts, checksFailed: m.checksPassed === false })
       const t = await testSession([
         `3. 이번 실행은 검증 세션이 plan·spec이 적어 둔 테스트가 없다고 보고해서 온 것이다. 아래 테스트만 더해 커밋·push하라. gateStatus는 승인을 이미 확인했으므로 "approved"(L1은 "not_required")로 반환하라.`,
         ...missing.map((x) => `   - ${x}`),
@@ -542,15 +564,18 @@ while (!done.has('verify')) {
   fixFirst = false
 
   // 직전 검증이 검사 명령 실패로 끝났으면 수정이 그 명령을 통과시켜야 재검증으로 넘긴다 — 같은 실패로 재검증을 반복하지 않는다
-  const checksFailed = !!(m && m.checksPassed === false)
+  const checksFailed = m ? m.checksPassed === false : priorChecksFailed
   const f = await runStage('verify-fix', 'sonnet', fixPrompt(fixList, checksFailed, fixAttempts, testRuling), 'Fix', FIX_SCHEMA)
   if (f.decision) return awaitDecision('verify-fix', f.decision)
   if (f.awaitingAnswers) return awaitAnswers('verify-fix')
   if (f.r && f.r.testDispute) {
     // 구현 단계와 같다: 테스트 작성 세션이 먼저 판정하고, 테스트가 맞다는 판정 뒤에도 올라오거나 횟수를 채우면 사람에게 묻는다
-    if (testUpheld || testSessions >= MAX_RULINGS) {
-      return { status: 'test_dispute', stage: 'verify-fix', testDispute: testRuling ? `${f.r.testDispute}\n앞선 판정: ${testRuling}` : f.r.testDispute, metrics: m, fixAttempts, innerLoopIterations, ...base() }
+    const kind = f.r.testDisputeKind || 'dispute'
+    const resume = { fixItems: fixList, fixAttempts: fixAttempts - 1, checksFailed }
+    if (repeated(testUpheld, kind) || testSessions >= MAX_RULINGS) {
+      return { status: 'test_dispute', stage: 'verify-fix', ...(externalTestWriter ? { testDisputeKind: kind, resume } : {}), testDispute: testRuling ? `${f.r.testDispute}\n앞선 판정: ${testRuling}` : f.r.testDispute, metrics: m, fixAttempts, innerLoopIterations, ...base() }
     }
+    if (externalTestWriter) return needTests('verify-fix', kind, [f.r.testDispute], resume)
     const t = await testSession(disputeLines(f.r.testDispute))
     if (t.stop) return t.stop
     testSessions += 1

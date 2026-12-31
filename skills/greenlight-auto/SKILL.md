@@ -137,6 +137,13 @@ diff와 검증 결과를 직접 확인한 뒤 `gh pr ready <번호>`로 리뷰�
 답이 기록되면 `/greenlight auto <TASK-ID>`가 <stage> 단계부터 이어 갑니다.
 ```
 
+**`test_write_needed`** (`GREENLIGHT_EXTERNAL_TEST_WRITER=1`일 때): 이 세션이 테스트를 쓰거나 테스트 작성 세션을 띄우지 않는다.
+```
+⏸ 테스트 작성 대기 — <TASK-ID> (<stage> 단계)
+- <testWriteRequest.items 한 줄씩, 없으면 "테스트를 처음 쓰는 단계입니다">
+테스트 작성 세션(AGENT_ROLE=test-writer)에서 `/greenlight test-write <TASK-ID>`를 실행한 뒤 `/greenlight auto <TASK-ID>`로 이어 갑니다.
+```
+
 **`plan_ready`** (`--stop-after approach`일 때): `✅ 구현 준비됨 — <TASK-ID>. 계획까지 끝났습니다. /greenlight auto <TASK-ID>(또는 loop build)로 구현을 시작합니다.`
 
 **`already_running`**:

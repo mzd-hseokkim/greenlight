@@ -9,7 +9,7 @@
 //   --stage-timeout: 한 단계의 제한 시간(기본 90분). 넘으면 그 단계의 프로세스를 끝내고 멈춘다.
 // 잠금·답 반영·질문 게시·run-log는 scripts/auto-run.py가 한다 (Claude launcher와 같다).
 // 환경변수: CODEX_BIN(기본 codex, .js면 node로 실행), PYTHON(기본 python3)
-// exit: 0 completed·awaiting_approval·awaiting_answers / 1 그 밖의 status / 2 실행 전 중단(인자·worktree·등급)
+// exit: 0 completed·awaiting_approval·awaiting_answers·test_write_needed / 1 그 밖의 status / 2 실행 전 중단(인자·worktree·등급)
 
 'use strict'
 
@@ -174,6 +174,8 @@ function render(taskId, r, open = [], approveLine = null) {
       const qs = open.map((q) => `- ${q.id}. ${q.text}\n${(q.options || []).map((o, i) => `    ${i + 1}. ${o.label}${o.effect ? ` — ${o.effect}` : ''}${i === 0 ? ' (제안)' : ''}`).join('\n')}`).join('\n')
       return `⏸ 답변 대기 — ${taskId} (${r.stage} 단계)\n${qs || '- (질문 기록 없음 — .greenlight-context.json questions 확인)'}\n- PR: ${pr} (draft)\n\n${inJira.length ? `이슈 코멘트에 답하면 runner를 다시 실행할 때 반영합니다: ${inJira[0].commentUrl}` : `답마다 아래처럼 기록한 뒤 runner를 다시 실행하면 ${r.stage} 단계부터 이어 갑니다.\n    python3 "${__dirname.replace(/\\/g, '/')}/context-update.py" ${taskId} - - .greenlight-context.json --questions '{"id":"<Q-NN>","answer":{"choice":"<고른 선택지>","note":""}}'`}`
     }
+    case 'test_write_needed':
+      return `⏸ 테스트 작성 대기 — ${taskId} (${r.stage} 단계)${r.reason ? `\n- ${r.reason}` : ''}\n- PR: ${pr} (draft)\n\n테스트 작성 세션(AGENT_ROLE=test-writer)에서 \`$greenlight-test-write ${taskId}\`를 실행한 뒤 runner를 다시 실행하면 이어 갑니다.`
     case 'already_running':
       return `⏸ 이미 실행 중 — ${taskId}\n${r.reason}. 그 실행이 끝난 뒤 다시 실행하세요. 끝난 실행이 확실하면 --force를 붙입니다.`
     case 'level_unconfirmed':
@@ -210,7 +212,7 @@ async function main() {
   } catch (e) { console.error(`❌ ${e.message}`); return 2 }
   if (!start.ready) {
     show(taskId, start)
-    return { awaiting_answers: 0, level_unconfirmed: 2 }[start.result.status] ?? 1
+    return { awaiting_answers: 0, awaiting_approval: 0, test_write_needed: 0, level_unconfirmed: 2 }[start.result.status] ?? 1
   }
   for (const n of start.notes) console.log(`⚠ ${n}`)
   const args = { ...start.args, harness: 'codex' }
@@ -232,7 +234,7 @@ async function main() {
   }
   const out = autoRun('end', taskId, ['--token', start.token], JSON.stringify(result))
   show(taskId, out)
-  return ['completed', 'awaiting_approval', 'awaiting_answers'].includes(out.result.status) ? 0 : 1
+  return ['completed', 'awaiting_approval', 'awaiting_answers', 'test_write_needed'].includes(out.result.status) ? 0 : 1
 }
 
 if (require.main === module) {

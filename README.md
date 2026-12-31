@@ -509,6 +509,8 @@ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude -p "/greenlight loop"
 
 CI가 실패했거나 리뷰어가 변경을 요청해 다시 돌릴 때는 `GREENLIGHT_FIX_FILE=<JSON 파일의 절대 경로>`로 고칠 내용을 넘깁니다. `auto`가 그 내용을 고치고 재검증합니다. 파일 형식은 같은 문서 "고칠 내용 넘기기"에 있습니다.
 
+테스트 작성 세션을 실행기가 직접 띄우려면 `GREENLIGHT_EXTERNAL_TEST_WRITER=1`을 줍니다. `auto`가 테스트를 쓰거나 고쳐야 할 때 `test_write_needed`로 끝나고, 실행기가 `AGENT_ROLE=test-writer`로 `/greenlight test-write <이슈 키>`를 실행한 뒤 `auto`를 다시 부르면 멈춘 단계부터 이어 갑니다. 순서와 필드는 같은 문서 "테스트 작성 세션 분리"에 있습니다.
+
 ```bash
 GREENLIGHT_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude -p "/greenlight auto PROJ-123"
 ```
