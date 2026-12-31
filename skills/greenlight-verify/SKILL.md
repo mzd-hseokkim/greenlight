@@ -38,6 +38,11 @@ allowed-tools:
 - test 커밋: context `testWrite.commit`(rebase 뒤라면 검증 세션이 커밋 메시지로 다시 찾는다), 생략 사유 `testWriteSkipped`. 껍데기 커밋: `testWrite.stubCommit`(없으면 "없음").
 - 이슈 원문: `cachedIssue`의 summary·issuetype·description을 `<scratchpad>/<TASK-ID>.issue.md`에 그대로 쓴다(요약·편집하지 않는다). context `reopen`이 있으면 `reopen.cause`·`note`와, `pms-cli.py get <TASK-ID> --fields comment`에서 `reopen.since` 이후 코멘트 본문을 덧붙인다. 검증 세션이 이 파일로 "이슈 해결"을 판정한다.
 - 약속 장부: context `ledger`의 항목마다 `id`·`source`·`criterion`(없으면 `text`) 한 줄. 구현 세션이 적은 `status`·`evidence`는 넘기지 않는다. 없으면 "없음".
+- 검증 범위: prompt에 `[verify-delta-mode]`나 처음부터 검증하라는 지시가 없으면 스크립트가 정한다.
+  ```bash
+  python3 "<scripts>/verify-checks.py" "<worktree>" --scope
+  ```
+  `mode`가 `delta`면 재검증이다 — `since`와 `files`를 검증 세션에 넘긴다(`refs/verifier-mode.md` "Delta Mode"). `full`이면 전체를 판정한다. 결과를 바꾸지 않는다. 사용자가 전체 검증을 요청했으면 부르지 않는다.
 
 ### Step 1.5: 검사 실행 (스크립트 판정)
 
@@ -51,13 +56,13 @@ python3 "<scripts>/verify-checks.py" "<worktree>" --wait; echo "exit=$?"        
 - 1)이 **exit 1**이면 2)와 Step 2를 하지 않는다. 아래 "exit 1 (`fail`) 코드 문제"로 처리한다. exit 0·2면 2)로.
 - 2)의 `status`가 `started`면 Step 2로 간다. 그 밖(`dirty`, `none`, 같은 트리로 이미 통과한 `pass`)이면 그 출력이 검사 결과다 — 3)을 부르지 않고 아래대로 처리한다.
 - Step 2가 끝나면 3)을 부르고 아래대로 처리한다. 3)이 **exit 1·3**이어도 Step 2의 판정은 버리지 않는다: 수용 조건별 판정과 Critical은 그대로 두고 `checksPassed false`, Critical에 "검사 실패: <요약>" 1건, `unmet`에 미충족 항목과 실패한 검사를 함께 넣는다(수정 agent가 한 번에 고친다). 실행 환경 문제면 아래 규칙대로 멈춘다.
-- **재검증(`[verify-delta-mode]`)**: Step 2에서 미충족 수용 조건이나 Critical이 남았으면 3)을 부르지 않는다. `python3 "<scripts>/verify-checks.py" "<worktree>" --cancel`로 검사를 그만두고 `checksPassed null`, "실행한 검사"에 "재검증 항목이 남아 전체 검사를 끝내지 않음"을 적는다. 남은 것이 없을 때만 3)으로 간다.
-- **exit 0** (`pass`): JSON의 `command`·`durationSec`을 검증 세션에 넘긴다. `cached: true`면 같은 작업 트리에서 이미 통과한 결과를 재사용한 것이다. `baseCommand`가 있으면 이 브랜치가 검사 명령을 바꾼 것이므로 "직접 확인할 것"에 "검사 명령 변경: <이전> → <지금>"을 넣는다.
+- **재검증(`[verify-delta-mode]` 또는 Step 1의 `delta`)**: Step 2에서 미충족 수용 조건이나 Critical이 남았으면 3)을 부르지 않는다. `python3 "<scripts>/verify-checks.py" "<worktree>" --cancel`로 검사를 그만두고 `checksPassed null`, "실행한 검사"에 "재검증 항목이 남아 전체 검사를 끝내지 않음"을 적는다. 남은 것이 없을 때만 3)으로 간다.
+- **exit 0** (`pass`): JSON의 `command`·`durationSec`을 검증 세션에 넘긴다. `cached: true`면 같은 작업 트리에서 이미 통과한 결과를 재사용한 것이다. `baseCommand`가 있으면 이 브랜치가 검사 명령을 바꾼 것이므로 "직접 확인할 것"에 "검사 명령 변경: <이전> → <지금>"을 넣는다. `retried`가 있으면 환경 실패로 한 번 실패한 뒤 다시 돌려 통과한 것이므로 "직접 확인할 것"에 "검사를 다시 돌려 통과: <envMarks 첫 줄>"을 넣는다.
 - **exit 2** (`none`, 명령 없음): 검증 세션이 기존 방식으로 명령을 찾고, "직접 확인할 것"에 "AGENTS.md에 검사 명령 없음"을 넣는다. 완료 요약 맨 끝에 `⚠️ AGENTS.md에서 검사 명령을 찾지 못해 검증 세션이 명령을 추측해 실행했습니다. "## 프로젝트 정보"에 \`- 검사 명령: \`<명령>\`\` 한 줄을 추가하세요.`를 붙인다.
 - **exit 3** (`timeout`): 검사가 540초 안에 끝나지 않아 스크립트가 프로세스를 끝낸 것이다. 실행 환경 문제와 같이 처리하되(검증 없음, 역할 표시만 지우고 멈춤), 안내는 "검사 명령(`command`)이 <durationSec>초 안에 끝나지 않았습니다. AGENTS.md `## 프로젝트 정보`에 verify용으로 범위를 줄인 `- 검사 명령: …`을 지정하세요(전체 검사는 CI에 둡니다)"로 한다. 같은 명령으로 다시 실행하라고 안내하지 않는다. auto wrapper면 result=failed, failureReason="검사 시간 초과: <command>".
 - **exit 1, `status`가 `dirty`**: 커밋하지 않은 파일이 있다. PR에는 없는 코드라 검사를 돌리지 않았다. 파일을 지우거나 커밋하지 말고 아래 "코드 문제"로 처리한다. `unmet`에는 `outputTail`의 줄을 그대로 옮긴다.
-- **exit 1** (`fail`): `outputTail`을 읽어 원인을 나눈다.
-  - **실행 환경 문제**(Docker 미실행, JDK·런타임·bash 없음, 의존성 내려받기·네트워크 실패처럼 코드를 고쳐도 풀리지 않는 것. Bash 도구가 끊겨 `exit=` 줄이 없을 때도 여기에 넣는다): 검증이 일어나지 않았으므로 Step 3~5(review-log 포함)를 하지 않고 역할 표시만 지운 뒤(`--patch '{"activeRole":null}'`) 원인 한 줄과 명령을 알리고 멈춘다. "환경을 고친 뒤 `/greenlight verify <TASK-ID>`를 다시 실행하세요". auto wrapper면 result=failed, failureReason="검사 환경 문제: <원인>".
+- **exit 1** (`fail`): `outputTail`을 읽어 원인을 나눈다. `envMarks`는 프로젝트가 정한 환경 실패 표지(DB 접속 시간 초과 등)에 걸린 줄이다. 실패가 모두 이 줄에서 비롯됐으면 실행 환경 문제다. 다른 실패가 섞였거나 확실하지 않으면 코드 문제로 처리하되, 이 줄에서 비롯된 실패는 `unmet`에 넣지 않고 "실행한 검사"에만 적는다.
+  - **실행 환경 문제**(Docker 미실행, JDK·런타임·bash 없음, 의존성 내려받기·네트워크 실패처럼 코드를 고쳐도 풀리지 않는 것. Bash 도구가 끊겨 `exit=` 줄이 없을 때도 여기에 넣는다): 검증이 일어나지 않았으므로 Step 3~5(review-log 포함)를 하지 않고 역할 표시만 지운 뒤(`--patch '{"activeRole":null}'`) 원인 한 줄과 명령을 알리고 멈춘다. "환경을 고친 뒤 `/greenlight verify <TASK-ID>`를 다시 실행하세요". `envMarks`가 없는데 접속 시간 초과처럼 되풀이될 원인이면 "AGENTS.md `## 프로젝트 정보`에 `- 환경 실패 표지: `<정규식>``을 적으면 다음부터 한 번 다시 돌립니다"를 덧붙인다. auto wrapper면 result=failed, failureReason="검사 환경 문제: <원인>".
   - **코드 문제**: Step 2를 하지 않았으면(1)의 실패, `dirty`) 아래를 검증 결과로 삼아 Step 3부터 진행한다(결과: 검증 미통과). Step 2를 했으면 위 규칙대로 그 판정에 검사 실패를 더한다.
     - `verify-metrics`: acTotal=<AC 수>, acMet 0, acUnmet 0, acUnverified=<AC 수>, checksPassed false, criticalCount 1, warningCount 0, infoCount 0, issueResolved unverified. `verify-timings`: checksSec=`durationSec`, 나머지 null.
     - 수용 조건별 판정: 모두 "미확인 — 검사 실패로 판정하지 않음". 실행한 검사: 명령, exit code, 실패한 task·테스트 이름과 메시지(5줄 이내). 독립 검증 Critical 1건: "검사 실패: <요약>". 직접 확인할 것: "검사 실패 — 수용 조건 판정 전".
