@@ -400,6 +400,86 @@ test('G2: test-write가 끝난 뒤 테스트 파일을 올리는 커밋 → deny
   assert.equal(cmd('git commit -m "feat(K-1): x"', d), 'deny');
 });
 
+// main과 feature가 갈라진 뒤 `git merge main`이 src/a.ts 충돌로 멈춘 상태
+function mergedir(ctx) {
+  const d = taskdir(ctx);
+  const g = (...a) => spawnSync('git', a, { cwd: d, encoding: 'utf8' });
+  const put = (name, text) => fs.writeFileSync(path.join(d, name), text);
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.email', 't@example.com');
+  g('config', 'user.name', 't');
+  g('config', 'core.autocrlf', 'false');
+  fs.mkdirSync(path.join(d, 'tests'));
+  fs.mkdirSync(path.join(d, 'src'));
+  put('src/a.ts', 'x\n');
+  for (const n of ['theirs', 'gone', 'conflict']) put(`tests/${n}.test.ts`, 'v1\n');
+  put('tests/both.test.ts', '1\n2\n3\n4\n5\n6\n7\n8\n9\n');
+  g('add', 'tests', 'src');
+  g('commit', '-q', '-m', 'base');
+  g('checkout', '-q', '-b', 'feature/K-1');
+  put('src/a.ts', 'ours\n');
+  put('tests/ours.test.ts', 'ours\n');
+  put('tests/conflict.test.ts', 'ours\n');
+  put('tests/both.test.ts', 'ours\n2\n3\n4\n5\n6\n7\n8\n9\n');
+  g('add', 'tests', 'src');
+  g('commit', '-q', '-m', 'ours');
+  g('checkout', '-q', 'main');
+  put('src/a.ts', 'main\n');
+  put('tests/theirs.test.ts', 'v2\n');
+  put('tests/한글 new.test.ts', 'new\n');
+  put('tests/conflict.test.ts', 'main\n');
+  put('tests/both.test.ts', '1\n2\n3\n4\n5\n6\n7\n8\nmain\n');
+  g('rm', '-q', 'tests/gone.test.ts');
+  g('add', 'tests', 'src');
+  g('commit', '-q', '-m', 'main');
+  g('checkout', '-q', 'feature/K-1');
+  assert.equal(g('merge', 'main').status, 1);
+  put('src/a.ts', 'resolved\n');
+  g('add', 'src/a.ts');
+  return { d, g, put };
+}
+
+for (const [who, ctx] of [
+  ['test-write가 끝난 태스크', { taskId: 'K-1', completedSteps: ['start', 'test-write'] }],
+  ['test-writer', { taskId: 'K-1', completedSteps: ['start'], activeRole: 'test-writer' }],
+]) {
+  test(`G2: 합치기로 들어온 테스트는 통과하고 합치면서 따로 고친 테스트만 deny (${who})`, () => {
+    const { d, g, put } = mergedir(ctx);
+    // 충돌한 테스트를 상대 브랜치의 것으로 정리 — 같은 명령에서 add해도, 이미 올렸어도 통과
+    put('tests/conflict.test.ts', 'main\n');
+    assert.equal(cmd('git add tests/conflict.test.ts && git commit --no-edit', d), 'allow');
+    g('add', 'tests/conflict.test.ts');
+    assert.equal(cmd('git commit --no-edit', d), 'allow');
+    // 양쪽 내용을 직접 합치면 거부
+    put('tests/conflict.test.ts', 'ours\nmain\n');
+    assert.equal(cmd('git add tests/conflict.test.ts && git commit --no-edit', d), 'deny');
+    g('add', 'tests/conflict.test.ts');
+    assert.equal(cmd('git commit --no-edit', d), 'deny');
+    g('checkout', 'MERGE_HEAD', '--', 'tests/conflict.test.ts');
+    // 충돌 없이 들어온 테스트를 고치면 거부
+    put('tests/theirs.test.ts', 'v3\n');
+    g('add', 'tests/theirs.test.ts');
+    assert.equal(cmd('git commit --no-edit', d), 'deny');
+    g('checkout', 'MERGE_HEAD', '--', 'tests/theirs.test.ts');
+    assert.equal(cmd('git commit --no-edit', d), 'allow');
+    // 합치기와 관계없는 새 테스트는 거부
+    put('tests/extra.test.ts', 'extra\n');
+    assert.equal(cmd('git add tests/extra.test.ts && git commit --no-edit', d), 'deny');
+    // 합치기가 끝나면 전처럼 거부
+    assert.equal(g('commit', '-q', '--no-edit').status, 0);
+    put('tests/theirs.test.ts', 'v3\n');
+    assert.equal(cmd('git add tests/theirs.test.ts && git commit -m x', d), 'deny');
+  });
+}
+
+test('G2: 합치면서 상대 브랜치에 없는 우리 테스트를 지우면 → deny', () => {
+  const { d, g } = mergedir({ taskId: 'K-1', completedSteps: ['start', 'test-write'] });
+  g('checkout', 'MERGE_HEAD', '--', 'tests/conflict.test.ts');
+  assert.equal(cmd('git commit --no-edit', d), 'allow');
+  g('rm', '-q', '-f', 'tests/ours.test.ts');
+  assert.equal(cmd('git commit --no-edit', d), 'deny');
+});
+
 test('G3: gh 전역 옵션, 줄 이어 쓰기, API 머지', () => {
   const d = taskdir();
   for (const c of ['gh -R o/r pr merge 7', 'gh pr -R o/r ready 7', 'gh --repo o/r pr merge 7 --squash',

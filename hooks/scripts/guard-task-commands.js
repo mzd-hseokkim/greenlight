@@ -15,6 +15,7 @@
  *     `test-failure-check.py`가 남긴 판정 기록의 내용 해시와 파일마다 같아야 한다 (v0.89.0)
  *   - 테스트는 test-write 단계만 고친다 → test-write가 끝난 뒤 test-writer가 아닌 세션이 테스트 파일을
  *     올리는 `git commit` 거부. 셸로 고친 테스트(`git checkout <rev> -- tests/…` 등)를 여기서 잡는다
+ *   - 합치는 중(MERGE_HEAD)이면 위 두 테스트 판정은 합치면서 따로 고친 테스트만 막는다 (v1.6.1)
  *   - context 파일이 깨져 있으면 커밋을 거부한다 — 위 판정을 할 수 없는 상태다
  *
  * 적용 범위: cwd(또는 상위)의 `.greenlight-context.json`이 진행 중인 태스크의 context일 때만
@@ -188,18 +189,46 @@ function afterVerify(segs, cwd, taskId) {
     `수정은 구현 단계(\`/greenlight impl ${taskId}\`, auto는 fixItems)에 맡기고, 끝나면 \`/greenlight verify ${taskId}\`로 다시 검증한다.`;
 }
 
+// 합치는 중이면 합치기로 들어온 테스트를 뺀다: 상대 브랜치가 바꾼 파일이고, 커밋할 내용이 상대 브랜치의 것이나
+// git이 충돌 없이 합친 결과와 같다. added(같은 명령의 add 대상)는 작업 트리, 나머지는 index의 내용을 본다.
+function withoutMerged(root, tests, added) {
+  const git = (args, input) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: root, encoding: 'utf8', input });
+  const lines = (p) => (p.stdout || '').split('\n').filter(Boolean);
+  if (!tests.length || git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status !== 0) return tests;
+  const theirs = new Set(lines(git(['diff', '--name-only', '--no-renames', 'HEAD...MERGE_HEAD'])));
+  const incoming = tests.filter((f) => theirs.has(f));
+  if (!incoming.length) return tests;
+  // git 2.38 미만에는 --write-tree가 없다 — 그때는 상대 브랜치의 것과 같은지만 본다
+  const auto = git(['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', 'MERGE_HEAD']);
+  const [tree, ...conflicts] = auto.status === 0 || auto.status === 1 ? lines(auto) : [];
+  const blobs = (prefix) => lines(git(['cat-file', '--batch-check'], incoming.map((f) => `${prefix}:${f}\n`).join('')))
+    .map((l) => (l.endsWith(' missing') ? null : l.split(' ')[0]));
+  const index = blobs('');
+  const other = blobs('MERGE_HEAD');
+  const merged = tree ? blobs(tree) : [];
+  const same = new Set(incoming.filter((f, i) => {
+    let blob = index[i];
+    if (added.has(f)) blob = fs.existsSync(path.join(root, f)) ? lines(git(['hash-object', '--', f]))[0] : null;
+    return blob === other[i] || (tree && !conflicts.includes(f) && blob === merged[i]);
+  }));
+  return tests.filter((f) => !same.has(f));
+}
+
 // test-write가 끝난 뒤에는 test-writer만 테스트 파일을 커밋한다. 편집 도구와 리다이렉트는
 // guard-test-files.js가 막고, 그 밖의 방법으로 바뀐 테스트는 스테이징된 파일로 여기서 잡는다.
 function testsAfterTestWrite(segs, cwd) {
   const git = (...a) => (spawnSync('git', ['-c', 'core.quotepath=off', ...a], { cwd, encoding: 'utf8' }).stdout || '')
     .split('\n').map((f) => f.trim()).filter(Boolean);
   const args = addArgs(segs);
-  const files = new Set([
-    ...git('diff', '--cached', '--name-only', '--no-renames'),
-    ...(args.length ? git('ls-files', '--full-name', '-m', '-o', '-d', '--exclude-standard', '--', ...args) : []),
-  ]);
-  const tests = [...files].filter(isTestFile);
+  const added = new Set(args.length ? git('ls-files', '--full-name', '-m', '-o', '-d', '--exclude-standard', '--', ...args) : []);
+  const files = new Set([...git('diff', '--cached', '--name-only', '--no-renames'), ...added]);
+  const [root] = git('rev-parse', '--show-toplevel');
+  const tests = withoutMerged(root, [...files].filter(isTestFile), added);
   if (!tests.length) return null;
+  if (git('rev-parse', '-q', '--verify', 'MERGE_HEAD').length) {
+    return `합치면서 따로 고친 테스트 파일이 있다: ${tests.slice(0, 5).join(', ')}. 테스트는 test-write 단계만 고친다 (TA-COM-AGT-005). ` +
+      '합치기로 들어온 테스트는 상대 브랜치의 내용이나 git이 자동으로 합친 내용 그대로 커밋한다. 양쪽 테스트를 직접 합쳐야 하면 멈추고 사유를 보고한다.';
+  }
   return `test-write가 끝난 뒤에 테스트 파일을 바꾸는 커밋이다: ${tests.slice(0, 5).join(', ')}. 테스트는 test-write 단계만 고친다 ` +
     '(TA-COM-AGT-005). 테스트 변경을 커밋에서 빼고(`git restore --staged --worktree <파일>`), 테스트가 틀렸다고 판단되면 멈추고 사유를 보고한다.';
 }
@@ -213,11 +242,9 @@ function testFailureCheck(segs, cwd) {
   const git = (dir, ...a) => (spawnSync('git', ['-c', 'core.quotepath=off', ...a], { cwd: dir, encoding: 'utf8' }).stdout || '')
     .split('\n').map((f) => f.trim()).filter(Boolean);
   const args = addArgs(segs);
-  const files = new Set([
-    ...git(root, 'diff', '--cached', '--name-only', '--diff-filter=d'),
-    ...(args.length ? git(cwd, 'ls-files', '--full-name', '-m', '-o', '--exclude-standard', '--', ...args) : []),
-  ]);
-  const tests = [...files].filter((f) => isTestFile(f) && fs.existsSync(path.join(root, f)));
+  const added = new Set(args.length ? git(cwd, 'ls-files', '--full-name', '-m', '-o', '--exclude-standard', '--', ...args) : []);
+  const files = new Set([...git(root, 'diff', '--cached', '--name-only', '--diff-filter=d'), ...added]);
+  const tests = withoutMerged(root, [...files].filter((f) => isTestFile(f) && fs.existsSync(path.join(root, f))), added);
   if (!tests.length) return null;
   let recorded = {};
   try {
