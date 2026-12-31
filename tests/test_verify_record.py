@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
-PASS = {"result": "검증 통과", "acMet": 3, "acTotal": 3, "acUnverified": 0, "acUnmet": 0, "criticalCount": 0, "issueResolved": "resolved", "warnings": []}
+PASS = {"result": "검증 통과", "acMet": 3, "acTotal": 3, "acUnverified": 0, "acUnmet": 0, "criticalCount": 0, "issueResolved": "resolved", "warnings": [], "manualChecks": []}
 
 
 class VerifyRecordTest(unittest.TestCase):
@@ -94,6 +94,18 @@ class VerifyRecordTest(unittest.TestCase):
             self.assertEqual(code, 2, warnings)
             self.assertIn("warnings", err)
         self.assertEqual(self.record(warnings=["a.ts:1 — x", "b.ts:2 — y"]), (0, ""))
+
+    def test_requires_manual_checks(self):
+        self.checks()
+        for manual in (None, "화면 확인", [""], [1], ["화면\n확인"]):
+            code, err = self.record(manualChecks=manual)
+            self.assertEqual(code, 2, manual)
+            self.assertIn("manualChecks", err)
+        for over in ({"acMet": 2, "acUnverified": 1}, {"issueResolved": "unverified"}):
+            code, err = self.record(**over)
+            self.assertEqual(code, 2, over)
+            self.assertIn("manualChecks", err)
+        self.assertEqual(self.record(acMet=2, acUnverified=1, issueResolved="unverified", manualChecks=["이슈 재현 절차를 직접 밟아 확인"]), (0, ""))
 
     def test_rejects_without_impl(self):
         self.checks()

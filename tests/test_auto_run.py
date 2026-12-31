@@ -321,7 +321,7 @@ class AutoRunTest(unittest.TestCase):
 
     def warned(self, warnings=("a.ts:1 — 중복 조회", "b.ts:2 — 이름"), at="2026-12-22T00:00:00Z", **ctx):
         self.write(**{"completedSteps": [*self.IMPL, "verify"], "verifyAt": at, **ctx,
-                      "verifyResult": {"result": "검증 통과", "acMet": 3, "acTotal": 3, "acUnverified": 0, "warnings": list(warnings)}})
+                      "verifyResult": {"result": "검증 통과", "acMet": 3, "acTotal": 3, "acUnverified": 0, "warnings": list(warnings), "manualChecks": ["화면 확인"]}})
 
     def finish(self, **kw):
         return self.end(self.begin(force=True)["token"], status="completed", completedSteps=[*self.IMPL, "verify"], **kw)
@@ -348,6 +348,7 @@ class AutoRunTest(unittest.TestCase):
         self.assertEqual(start["args"]["fixItems"], [])
         r = self.end(start["token"], status="completed", metrics=None, prUrl=None)["result"]
         self.assertEqual((r["status"], r["metrics"]["acMet"], r["metrics"]["warningCount"], r["prUrl"]), ("completed", 3, 2, "https://gh/pr/7"))
+        self.assertNotIn("manualChecks", r["metrics"])   # run-log에는 수치만 남긴다
 
     def test_note_or_own_words_narrow_the_warning_fix(self):
         for answer in ({"choice": "고친다", "note": "W2만"}, {"choice": "W2만"}):

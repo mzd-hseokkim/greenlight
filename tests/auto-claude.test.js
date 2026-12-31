@@ -219,6 +219,26 @@ test('완료 출력: 미확인·Warning 건수와 직접 확인할 것을 보여
   assert.equal(leftovers({}, 'DEMO-1', d), '')
 })
 
+test('직접 확인할 것: context를 먼저 쓰고, 없으면 문서에서 빈 줄이 있어도 읽는다', () => {
+  const { leftovers } = require('../scripts/auto-claude.js')
+  const m = { acTotal: 1, acMet: 1, acUnverified: 0, warningCount: 0 }
+  const doc = (body) => {
+    const d = worktree()
+    fs.mkdirSync(path.join(d, 'work', 'DEMO-1', 'evidence'), { recursive: true })
+    fs.writeFileSync(path.join(d, 'work', 'DEMO-1', 'evidence', 'verification.md'), `**직접 확인할 것**:${body}\n\n## 수용 조건별 판정\n\n- 표\n`)
+    return d
+  }
+  const d = doc('\n\n- 화면 폭\n\n- 실제 서버\n\n이 문서는 재검증 결과다.')
+  assert.match(leftovers({ metrics: m }, 'DEMO-1', d), /직접 확인할 것:\n {2}- 화면 폭\n {2}- 실제 서버$/)
+  for (const none of [' 없음', '\n\n- 없음.', ' 없음\n\n**검증 범위**: 전체']) assert.doesNotMatch(leftovers({ metrics: m }, 'DEMO-1', doc(none)), /직접 확인/)
+  const file = path.join(d, '.greenlight-context.json')
+  const save = (manualChecks) => fs.writeFileSync(file, JSON.stringify({ taskId: 'DEMO-1', verifyResult: { manualChecks } }))
+  save(['배지 확인'])
+  assert.match(leftovers({ metrics: m }, 'DEMO-1', d), /직접 확인할 것:\n {2}- 배지 확인$/)
+  save([])
+  assert.doesNotMatch(leftovers({ metrics: m }, 'DEMO-1', d), /직접 확인/)
+})
+
 // --json: stdout 줄마다 JSON 이벤트, 사람용 출력은 stderr
 function runJson(cwd, statuses, argv = []) {
   const p = spawnSync(process.execPath, [RUNNER, 'DEMO-1', '--json', '--interval', '0', ...argv], {

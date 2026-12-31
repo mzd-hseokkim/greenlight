@@ -81,6 +81,7 @@ Behavior:
 verify 기록 조건 (v0.94.0): worktree context에 step `verify`를 쓰려면 같은 호출의 `verifyResult`가 통과 수치이고,
     `impl`이 기록돼 있고, 커밋하지 않은 파일이 없고, push가 끝났고, 지금 코드로 검사 명령을 통과한 기록이 있어야 한다.
     `verifyResult.warnings`(경고 한 줄씩, 없으면 [])도 있어야 한다 — auto-run.py가 이 목록으로 사람에게 묻는다.
+    `verifyResult.manualChecks`(직접 확인할 것 한 줄씩, 없으면 [])도 있어야 한다 — 실행기가 이 목록을 보여 준다 (v1.6.0).
     어긋나면 아무것도 쓰지 않고 exit 2. worktree context를 aggregate보다 먼저 넘긴다.
 
 동시 쓰기 (v0.94.0): 읽기부터 쓰기까지 파일 잠금 안에서 하고, 다 쓴 파일로 바꿔 끼운다. JSON이 깨진 파일은
@@ -349,6 +350,11 @@ def _verify_errors(ctx: dict, ctx_file: str, task_id: str, patch: dict | None) -
         m = re.search(r"^warningCount:\s*(\d+)", evidence.read_text(encoding="utf-8"), re.M) if evidence.is_file() else None
         if m and len(warnings) < min(int(m.group(1)), 10):
             errors.append(f"verifyResult.warnings가 {len(warnings)}건인데 verification.md의 warningCount는 {m.group(1)}건이다. 빠진 경고를 적는다")
+    manual = r.get("manualChecks") if isinstance(r, dict) else None
+    if not isinstance(manual, list) or not all(isinstance(c, str) and c.strip() and "\n" not in c for c in manual):
+        errors.append("--patch verifyResult에 manualChecks(직접 확인할 것을 한 줄씩 적은 문자열 배열, 없으면 [])가 필요하다")
+    elif not manual and (r.get("acUnverified") or r.get("issueResolved") == "unverified"):
+        errors.append("미확인 수용 조건이나 이슈 해결 미확인이 있는데 verifyResult.manualChecks가 비었다. 사람이 확인할 것을 적는다")
     return errors + _verify_checks().verify_record_errors(Path(os.path.abspath(ctx_file)).parent, task_id)
 
 

@@ -117,8 +117,15 @@ def risk_signals(comments: list[dict]) -> list[int] | None:
 
 
 def manual_checks(text: str) -> list[str]:
-    m = re.search(r"\*\*직접 확인할 것\*\*:([^\n]*\n?(?:[ \t]*\S[^\n]*\n?)*)", text)
-    return [x for line in (m.group(1) if m else "").splitlines() if (x := line.strip().lstrip("- ")) and x.rstrip(".") != "없음"]
+    """verification.md의 "직접 확인할 것". 다음 절이나 목록 뒤의 문단에서 멈춘다."""
+    found, blank = [], False
+    for line in text.partition("**직접 확인할 것**:")[2].splitlines():
+        if line.startswith("## ") or (blank and found and re.match(r"(?![-*] |\d+\. )\S", line)):
+            break
+        blank = not line.strip()
+        if not blank:
+            found.append(re.sub(r"^[-*] ", "", line.strip()))
+    return [x for x in found if x.rstrip(".") != "없음"]
 
 
 # ---------------------------------------------------------------- 실행
@@ -592,8 +599,10 @@ class Loop:
             rows.append(f"{len(rows) + 1}. #{i.get('pr')} {t['key']} {t['summary']} ({ctx.get('level')}) — 수용 조건 {v.get('acTotal', '?')}건 중 "
                         f"충족 {v.get('acMet', '?')}, 미확인 {v.get('acUnverified', '?')}")
             f = self.wt[self.parent] / "work" / t["key"] / "evidence" / "verification.md"
-            if f.is_file():
-                todo += [f"- {t['key']}: {x}" for x in manual_checks(f.read_text(encoding="utf-8"))]
+            found = v.get("manualChecks")
+            if not isinstance(found, list):   # v1.6.0 전 기록
+                found = manual_checks(f.read_text(encoding="utf-8")) if f.is_file() else []
+            todo += [f"- {t['key']}: {x}" for x in found]
         command = checks.find_command((self.wt[self.parent] / "AGENTS.md").read_text(encoding="utf-8")) if (self.wt[self.parent] / "AGENTS.md").is_file() else None
         if command and checks.base_command(self.wt[self.parent], command[0]):
             todo.insert(0, f"- 이 PR이 AGENTS.md의 검사 명령을 바꾼다: `{command[0]}`")
