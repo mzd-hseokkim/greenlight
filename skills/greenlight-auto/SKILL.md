@@ -27,7 +27,7 @@ node "<scriptsDir>/auto-codex.js" <TASK-ID>
 
 | 시작 상태 | 스크립트가 하는 일 | 멈추는 곳 |
 |---|---|---|
-| L1 | start → test-write → impl → verify(+fix) | 리뷰 요청 준비됨 |
+| L1 | start → test-write → impl(검사 명령까지). 검사를 통과하지 못했거나 재오픈된 이슈면 verify(+fix) | 리뷰 요청 준비됨 |
 | L2·L3, 산출물 전 또는 승인 전 | start → approach | 승인자가 다른 사람이면 승인 대기 (draft PR). 본인이면 질문에만 답하고 아래 행으로 이어간다 |
 | L2·L3, plan 승인됨 | test-write(승인 확인) → impl → verify(+fix) | 리뷰 요청 준비됨 |
 

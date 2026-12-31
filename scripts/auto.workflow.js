@@ -406,6 +406,11 @@ while (!done.has('impl')) {
   prUrl = g.r.prUrl || prUrl
   done.add('impl')
   log('impl 완료')
+  // L1은 구현 세션이 검사 명령까지 통과시키면 별도 검증을 띄우지 않는다. 기록 조건은 context-update.py가 확인한다
+  if (level === 'L1' && g.r.completedStepsAfter.includes('verify')) {
+    done.add('verify')
+    log('L1 — 구현 세션의 검사 통과로 마침')
+  }
 }
 
 // ---------- 5. verify + triage + fix loop ----------
