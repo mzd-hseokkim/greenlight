@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-31
+
+### Added
+- 검증을 통과하면 "직접 확인할 것" 전체를 context `verifyResult.manualChecks`에 한 줄씩 남긴다. L1은 verification.md가 없어 이 목록이 PR 본문에만 있었다. 외부 실행기는 등급과 관계없이 이 필드를 읽으면 된다.
+
+### Changed
+- `verify` 기록에 `verifyResult.manualChecks`가 필요하다. 없거나 형식이 틀리면, 또는 미확인 수용 조건이나 이슈 해결 미확인이 있는데 비어 있으면 기록이 거부된다.
+- 무인 실행기의 완료 출력과 `auto-loop`의 최종 PR 본문이 `manualChecks`를 먼저 쓴다. L1 작업의 목록도 나온다.
+
+### Fixed
+- verification.md의 "직접 확인할 것" 제목 다음에 빈 줄이 있으면 목록을 빈 것으로 읽어 완료 출력과 `auto-loop`의 최종 PR 본문에서 빠지던 문제를 고쳤다.
+
 ## [1.5.0] - 2026-12-29
 
 ### Added

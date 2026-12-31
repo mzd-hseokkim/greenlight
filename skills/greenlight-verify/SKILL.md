@@ -121,11 +121,12 @@ set -e
 ```bash
 python3 "$CTX_UPDATE_PY" <TASK-ID> verify "-" \
     "<worktree>/.greenlight-context.json" "<repoRoot>/.greenlight-context.json" \
-    --patch '{"activeRole":null,"verifyResult":{"result":"검증 통과","acMet":<n>,"acTotal":<n>,"acUnverified":<n>,"acUnmet":<n>,"criticalCount":<n>,"issueResolved":"<resolved|unresolved|unverified|n/a>","warnings":["<파일:라인> — <요약과 근거 한 줄>", …]}}'
+    --patch '{"activeRole":null,"verifyResult":{"result":"검증 통과","acMet":<n>,"acTotal":<n>,"acUnverified":<n>,"acUnmet":<n>,"criticalCount":<n>,"issueResolved":"<resolved|unresolved|unverified|n/a>","warnings":["<파일:라인> — <요약과 근거 한 줄>", …],"manualChecks":["<직접 확인할 것 한 줄>", …]}}'
 # 미통과: step 자리에 "-"를 주고 같은 patch(result만 "검증 미통과")
 ```
 `warnings`에는 Warning finding을 빠짐없이 넣는다(없으면 `[]`). auto는 이 목록으로 고칠지 사람에게 묻는다.
-통과 기록은 스크립트가 수치, 커밋하지 않은 파일, push, 검사 통과 기록을 확인하고 어긋나면 거부한다(exit 2). push나 `warnings`가 빠진 것이면 채워서 다시 기록한다. 그 밖의 이유면 통과로 보고하지 않고 그 이유를 결과에 적는다(auto면 `unmet`).
+`manualChecks`에는 모든 등급에서 검증 결과의 "직접 확인할 것" 전체를 순서대로 한 항목 한 줄로 넣는다(없으면 `[]`, PR 본문의 5건 상한 없음). 하위 항목은 상위 항목의 줄에 합치고, 비밀값·개인정보는 넣지 않는다. 외부 실행기가 이 목록을 보여 준다.
+통과 기록은 스크립트가 수치, 커밋하지 않은 파일, push, 검사 통과 기록을 확인하고 어긋나면 거부한다(exit 2). push나 `warnings`·`manualChecks`가 빠진 것이면 채워서 다시 기록한다. 그 밖의 이유면 통과로 보고하지 않고 그 이유를 결과에 적는다(auto면 `unmet`).
 
 **검증 통과:**
 ```

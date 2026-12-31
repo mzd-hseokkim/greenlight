@@ -78,6 +78,7 @@ docs/run-log/
 | 재개 신호 — 수정 요청 | worktree에서 `python3 scripts/sdlc-gate.py pr-state <KEY>` 출력의 `fixRequests`가 1 이상 (Jira 이슈 코멘트와 PR의 `FIX`를 합친 수) |
 | 실행시킨 사람 | 환경 변수 `GREENLIGHT_OPERATOR=<GitHub 로그인>`이 있으면 본인 승인을 `gh` 계정 대신 이 사람으로 판정한다. 실행기는 직접 확인한 로그인만 넘기고, 모르면 주지 않는다. 답과 `FIX`의 작성자 확인에는 쓰지 않는다 (v1.5.0) |
 | 고칠 내용 넘기기 | 환경 변수 `GREENLIGHT_FIX_FILE=<JSON 파일의 절대 경로>`로 CI 실패와 변경 요청 리뷰를 넘긴다. 아래 "고칠 내용 넘기기" 참고 (v1.4.0) |
+| 직접 확인할 것 | worktree `.greenlight-context.json`의 `verifyResult.manualChecks`. 리뷰를 요청하기 전에 사람이 확인할 것을 한 항목 한 줄로 담은 문자열 배열이고, 없으면 `[]`다. 모든 등급에서 검증을 통과하면 기록하며, 이슈 해결이 미확인(`issueResolved`가 `unverified`)이면 첫 항목이 재현 확인이다. 필드가 없으면 v1.6.0 전에 검증한 것이다. run-log에는 넣지 않는다 (v1.6.0) |
 | 재개 | 같은 명령을 다시 실행한다. 멈춘 단계부터 이어 간다 |
 
 | `status` | 다음 행동 |
@@ -137,7 +138,7 @@ docs/run-log/
 
 | `finished.outcome` | 뜻 | 함께 오는 필드 |
 |---|---|---|
-| `done` | `completed`나 `plan_ready`로 끝났다 | 결과 필드, `totalCostUsd`, `manualChecks`(리뷰를 요청하기 전에 직접 확인할 것) |
+| `done` | `completed`나 `plan_ready`로 끝났다 | 결과 필드, `totalCostUsd`, `manualChecks`(리뷰를 요청하기 전에 직접 확인할 것. context `verifyResult.manualChecks`, 없으면 verification.md에서 읽는다) |
 | `waiting` | 답·승인·재시도가 필요한 채로 끝났다(`--once`, 대기 시간 초과). 신호가 오면 같은 명령을 다시 실행한다 | 결과 필드, 대기 필드, `totalCostUsd` |
 | `needs_human` | 다시 실행해도 풀리지 않는다. `status`와 `reason`을 사람이 확인한다 | 결과 필드, `totalCostUsd` |
 | `error` | 실행기가 결과를 얻지 못했다 | `error`(`invalid_arguments`·`worktree_not_found`·`no_result`·`internal_error`), `message` |

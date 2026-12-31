@@ -162,6 +162,25 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.events[-1]["type"], "finished")
         return code, self.events[-1]
 
+    def test_manual_checks_reads_past_blank_lines(self):
+        head, tail = "**직접 확인할 것**:", "\n\n## 수용 조건별 판정\n\n- 표\n"
+        self.assertEqual(m.manual_checks(head + "\n\n- 화면 폭\n\n- 실제 서버\n\n이 문서는 재검증 결과다." + tail), ["화면 폭", "실제 서버"])
+        for none in (" 없음", "\n\n- 없음.", " 없음\n\n**검증 범위**: 전체"):
+            self.assertEqual(m.manual_checks(head + none + tail), [])
+
+    def test_final_pr_lists_manual_checks_from_context(self):
+        real = self.fake_run
+
+        def run(loop, key):
+            out = real(loop, key)
+            ctx = self.ctx(key)
+            ctx["verifyResult"]["manualChecks"] = ["화면 폭"]
+            (self.wts / key / ".greenlight-context.json").write_text(json.dumps(ctx), encoding="utf-8")
+            return out
+        self.fake_run = run
+        self.assertEqual(self.loop([raw("K-1")])[0], 0)
+        self.assertIn("- K-1: 화면 폭", self.body)
+
     def test_diamond_runs_in_order_and_opens_final_pr(self):
         issues = [raw("K-3", ["K-1", "K-2"]), raw("K-1"), raw("K-2")]
         seen = []

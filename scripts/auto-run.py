@@ -300,7 +300,7 @@ def recall(result: dict, ctx: dict) -> dict:
     """검증이 앞 실행에서 끝났으면(경고를 그대로 두기로 한 재실행 등) 이번 결과에 없는 수치와 PR을 context에서 채운다."""
     out, vr = dict(result), ctx.get("verifyResult")
     if not out.get("metrics") and isinstance(vr, dict):
-        out["metrics"] = {**{k: v for k, v in vr.items() if k not in ("result", "warnings")}, "warningCount": len(vr.get("warnings") or [])}
+        out["metrics"] = {**{k: v for k, v in vr.items() if k not in ("result", "warnings", "manualChecks")}, "warningCount": len(vr.get("warnings") or [])}
     if not out.get("prUrl"):
         out["prUrl"] = next((q["prUrl"] for q in reversed(ctx.get("questions") or []) if q.get("prUrl")), None)
     return out
