@@ -86,8 +86,11 @@ git commit -m "feat(<TASK-ID>): <요약>"       # 버그 수정은 fix(<TASK-ID>
 L1은 별도 검증 세션을 띄우지 않고 여기서 끝낸다. 커밋한 뒤 실행한다(Bash timeout 600000).
 
 ```bash
-python3 "<scripts>/verify-checks.py" "<worktree>" --require-clean; echo "exit=$?"
+python3 "<scripts>/verify-checks.py" "<worktree>" --require-clean --start; echo "exit=$?"
+python3 "<scripts>/verify-checks.py" "<worktree>" --require-clean --wait; echo "exit=$?"
 ```
+- 첫 명령의 `status`가 `started`일 때만 둘째를 부른다. 그 밖이면 첫 출력이 결과다.
+- **exit 4**: 아직 차례를 기다리거나 실행 중이다. 실패로 세지 않고 둘째 명령을 다시 부른다.
 - **exit 0**: Step 6·7을 하고 Step 7에서 verify까지 기록한다.
 - **exit 1**: 고쳐서 커밋하고 다시 실행한다(3회까지). 테스트가 틀렸으면 testDispute로 올린다.
 - **그 밖**(3회 실패, exit 2·3, 환경 문제)이거나 context `reopen`이 있으면 verify를 기록하지 않는다. 검증 세션이 이어서 판정한다.
@@ -122,7 +125,7 @@ python3 "$CTX_UPDATE_PY" <TASK-ID> verify "-" \
     "<worktree>/.greenlight-context.json" "<repoRoot>/.greenlight-context.json" \
     --patch '{"verifyResult":{"result":"검증 통과","acMet":<n>,"acTotal":<n>,"acUnverified":<n>,"acUnmet":0,"criticalCount":0,"issueResolved":"<resolved|unverified|n/a>","warnings":[],"manualChecks":["<직접 확인할 것 한 줄>", …]}}'
 ```
-`acMet`에는 실행해서 확인한 수용 조건만 센다. 나머지는 `acUnverified`다. `issueResolved`는 이슈의 재현 절차를 실제로 밟아 기대 동작을 봤으면 `resolved`, 재현 절차가 없으면 `n/a`, 그 밖은 `unverified`다. 미확인이 있으면 `manualChecks`에 사람이 밟을 절차를 적는다. 충족하지 못한 조건이 있으면 기록하지 않는다.
+`acMet`에는 실행해서 확인한 수용 조건만 센다. `testWriteSkipped`에 일회성 명령이 있으면 돌려 기대 출력과 같은지 확인하고 센다. 나머지는 `acUnverified`다. `issueResolved`는 이슈의 재현 절차를 실제로 밟아 기대 동작을 봤으면 `resolved`, 재현 절차가 없으면 `n/a`, 그 밖은 `unverified`다. 미확인이 있으면 `manualChecks`에 사람이 밟을 절차를 적는다. 충족하지 못한 조건이 있으면 기록하지 않는다.
 
 ```
 ---

@@ -4,11 +4,18 @@
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+# 이 컴퓨터에서 실제로 도는 verify와 차례를 다투지 않게 잠금 폴더를 나눈다
+_slots = tempfile.TemporaryDirectory()
+os.environ["GREENLIGHT_VERIFY_SLOT_DIR"] = _slots.name
+os.environ.pop("GREENLIGHT_VERIFY_SLOTS", None)
+os.environ.pop("GREENLIGHT_VERIFY_HELD", None)   # 검사 명령 안에서 이 테스트를 돌릴 때
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 PASS = {"result": "검증 통과", "acMet": 3, "acTotal": 3, "acUnverified": 0, "acUnmet": 0, "criticalCount": 0, "issueResolved": "resolved", "warnings": [], "manualChecks": []}
@@ -147,6 +154,17 @@ class VerifyRecordTest(RepoCase):
     def test_require_clean_ignores_evidence_left_by_interrupted_verify(self):
         self.write("work/K-1/evidence/verification.md", "x")
         self.assertEqual(self.checks("--require-clean")[0], 0)
+
+    def test_evidence_commit_reuses_the_pass_but_spec_does_not(self):
+        self.assertNotIn("cached", self.checks()[1])
+        self.write("work/K-1/evidence/verification.md", "x")
+        self.commit_push()
+        self.assertTrue(self.checks("--require-clean")[1].get("cached"))
+        self.write("work/K-1/spec.md", "x")
+        self.commit_push()
+        self.assertNotIn("cached", self.checks()[1])
+        self.git("mv", "src.txt", "work/K-1/evidence/src.txt")   # 코드를 증거 폴더로 옮긴 것도 코드 변경이다
+        self.assertEqual(self.checks()[1]["status"], "fail")
 
 
 class ScopeTest(RepoCase):

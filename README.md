@@ -657,6 +657,10 @@ node "<플러그인>/hooks/scripts/deny-log.js" --since 2026-12-01   # 규칙별
 
 기록 위치는 `GREENLIGHT_GUARD_LOG` 환경변수로 바꾸고, `GREENLIGHT_GUARD_LOG=off`면 기록하지 않습니다. 기록에 실패해도 판정은 그대로입니다.
 
+### 여러 작업을 동시에 돌릴 때의 전체 검사
+
+worktree를 나눠도 CPU, 메모리, Docker는 함께 쓰므로 `AGENTS.md`의 전체 검사는 한 컴퓨터에서 한 번에 하나만 돕니다. 저장소가 달라도 차례를 기다립니다. 기다린 시간은 제한 시간(540초)에 들어가지 않습니다. 장비에 여유가 있으면 `GREENLIGHT_VERIFY_SLOTS=2`처럼 동시에 돌릴 수를 늘립니다. 빠른 검사와 이미 통과한 결과의 재사용은 기다리지 않습니다. Codex 실행기는 기다린 시간도 단계 제한(90분)에 들어가므로 작업을 많이 겹치면 `--stage-timeout`을 늘립니다.
+
 ### MCP 서버 (선택)
 
 대화 중 `mcp__atlassian__*` 도구로 ad-hoc 질의를 하고 싶을 때만 `/greenlight setup --mcp`로 등록합니다. 플러그인 워크플로에는 필요 없습니다.
