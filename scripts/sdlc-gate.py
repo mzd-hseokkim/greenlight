@@ -687,10 +687,12 @@ def pr_state(key: str) -> dict:
     landed = landing_pr(pr, ctx.get("landingBranch") or ctx.get("baseBranch")) if state == "merged" else None
     if state == "merged" and landed is None:
         state = "merged_to_stack"
-    # 구현 전의 요청은 구현이 끝난 뒤에 읽는다
-    todo, ignored = fix_requests(root, ctx, pr) if st == "OPEN" and "impl" in (ctx.get("completedSteps") or []) else ([], [])
+    # 계획을 승인받기 전에는 산출물을, 구현이 끝난 뒤에는 코드를 고친다. 그 사이의 요청은 구현이 끝난 뒤에 읽는다
+    steps = ctx.get("completedSteps") or []
+    takes = st == "OPEN" and ("impl" in steps or ctx.get("level") in ("L2", "L3") and "test-write" not in steps)
+    todo, ignored = fix_requests(root, ctx, pr) if takes else ([], [])
     return {"state": state, "number": pr.get("number"), "url": pr.get("url"),
-            "fixRequests": sum(len(f["items"]) for f in todo) + (jira_fix_count(root, key) if st == "OPEN" and "impl" in (ctx.get("completedSteps") or []) else 0),
+            "fixRequests": sum(len(f["items"]) for f in todo) + (jira_fix_count(root, key) if takes else 0),
             "fixIgnored": ignored,
             "base": pr.get("baseRefName"), "head": pr.get("headRefName"),
             # MERGEABLE | CONFLICTING | UNKNOWN — 열린 PR이 base와 충돌하는지 (loop sync가 격리 판단에 쓴다)

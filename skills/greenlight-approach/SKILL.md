@@ -46,7 +46,8 @@ L2·L3 작업의 산출물을 `work/<TASK-ID>/`에 쓰고 커밋한 뒤 draft PR
    - intent 승인, `spec.md` 없음 → spec (spec도 같은 방식으로 확인) → 그다음 plan
 5. **답변 대기 중인 질문**: context `questions`에 `answer`가 없는 항목이 있으면 Step 2.5의 "답 받기"부터 한다. 구버전 `openQuestions`가 남아 있으면 그 코멘트(`commentUrl`) 뒤에 승인자가 남긴 답을 PR에서 찾아 반영하고 `--patch '{"openQuestions":null}'`로 지운다.
 6. **바뀐 이슈 반영**: context에 `issueChange`가 있으면 명세를 쓴 뒤 이슈가 바뀌어 다시 온 것이다. `changes`(바뀐 줄)와 `note`(담당자의 지시, 이슈보다 우선한다)를 이미 있는 산출물과 대조해 달라진 곳만 고쳐 커밋한다. L3는 승인된 intent·spec도 영향이 있으면 고치고 다시 승인을 받는다. 고칠 것이 없으면 그대로 둔다. 이미 받은 답은 지키고, 바뀐 내용과 어긋나거나 새로 정할 것만 Step 2.5로 묻는다. `issueChange`는 지우지 않는다(test-write가 이어서 쓴다).
-7. `docs/approach/<TASK-ID>.approach.md`(구버전 산출물)가 있으면 경고 1줄만 남긴다. 옮기거나 지우지 않는다.
+7. **산출물 수정 요청**: context에 `artifactFix`가 있으면 승인을 기다리는 동안 사람이 `FIX`로 고쳐 달라고 한 것이다. 승인 확인보다 먼저 한다. `items`마다 해당하는 산출물(intent·spec·plan)만 고쳐 커밋하고, 함께 달라져야 하는 산출물도 맞춘 뒤 Step 5로 다시 승인을 요청한다. L3에서 이미 승인된 intent·spec을 고쳤으면 그 산출물부터 다시 승인받는다. 요청끼리 어긋나거나 정할 것이 남으면 Step 2.5로 묻는다. `artifactFix`는 지우지 않는다(스크립트가 지우고 답글을 단다).
+8. `docs/approach/<TASK-ID>.approach.md`(구버전 산출물)가 있으면 경고 1줄만 남긴다. 옮기거나 지우지 않는다.
 
 사용자에게 1줄로 알린다 — 예: `📐 L3 — intent 승인 확인(@po-kim, 3f1b7d5) → spec 작성`.
 
@@ -153,7 +154,7 @@ SHA=$(git rev-parse --short HEAD)
 
        APPROVE <plan|intent|spec> <SHA>
 
-   수정이 필요하면 코멘트로 알려 주세요. 파일을 고치면 새 커밋으로 다시 승인을 요청합니다.
+   수정이 필요하면 이슈나 PR 코멘트에 `FIX <고칠 것>`으로 적어 주세요. 다음 실행이 읽어 파일을 고치면 새 커밋으로 다시 승인을 요청합니다.
    ```
    사람이 정해야 하는 것을 "에이전트가 정한 것"에 적어 넘기지 않는다 — Step 2.5로 묻는다. 바뀌는 동작, 재현 결과, 에이전트가 정한 것, 위험은 합쳐 12줄을 넘지 않는다. 세부는 spec·plan에 맡긴다. L2는 `APPROVE plan`이 spec·plan을 함께 승인한다. **PR 코멘트에는 실제 SHA를 형식 줄과 붙여 쓰지 않는다** — 그 줄은 승인 기록으로 읽히고, hook과 pms-cli가 막는다. 대신 Step 7 완료 요약(사용자에게 보이는 응답)에는 실제 SHA로 채운 줄을 준다. 승인자가 승인 코멘트에 새 질문이나 조건을 달면 그 승인은 쓰지 않는다 — 반영·커밋 후 다시 요청한다.
 

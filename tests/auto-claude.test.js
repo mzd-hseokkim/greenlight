@@ -50,6 +50,20 @@ test('테스트 작성 대기: 테스트 작성 세션의 결과를 기다렸다
   }
 })
 
+test('승인 대기: 승인 대신 FIX가 올라와도 이어서 실행한다', { skip: process.platform === 'win32' }, () => {
+  const fake = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fake-py-')), 'python')   // check는 미승인, pr-state는 지정한 수
+  const write = (n) => fs.writeFileSync(fake, `#!/bin/sh\n[ "$2" = pr-state ] && echo '{"fixRequests": ${n}}' && exit 0\nexit 1\n`, { mode: 0o755 })
+  process.env.PYTHON = fake
+  try {
+    write(0)
+    const none = run(worktree(), 'awaiting_approval', ['--wait-hours', '0'])
+    assert.deepEqual([none.code, none.calls.length], [0, 1], none.out)
+    write(1)
+    const fixed = run(worktree(), 'awaiting_approval,completed')
+    assert.deepEqual([fixed.code, fixed.calls.length], [0, 2], fixed.out)
+  } finally { delete process.env.PYTHON }
+})
+
 test('changes: 새로 끝난 단계, 바뀐 역할, 새 커밋만 알린다', () => {
   const a = { steps: ['start'], role: null, head: 'aaa1 spec' }
   assert.deepEqual(changes(a, a), [])

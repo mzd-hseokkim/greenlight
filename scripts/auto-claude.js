@@ -184,7 +184,8 @@ function signaled(step, taskId, worktree) {
     return out.all_answered === true
   }
   if (step.signal === 'approval') {
-    return step.artifacts.every((a) => py('sdlc-gate.py', ['check', taskId, a], worktree).status === 0)
+    if (step.artifacts.every((a) => py('sdlc-gate.py', ['check', taskId, a], worktree).status === 0)) return true
+    try { return JSON.parse(py('sdlc-gate.py', ['pr-state', taskId], worktree).stdout).fixRequests > 0 } catch { return false }   // 승인 대신 FIX를 남겼다
   }
   if (step.signal === 'test_write') {   // 외부 실행기가 띄운 테스트 작성 세션이 판정이나 질문을 남겼다
     const ctx = readJson(contextPath(worktree))
