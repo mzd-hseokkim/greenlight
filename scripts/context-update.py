@@ -259,7 +259,7 @@ _AGGREGATE_POLLUTION_KEYS = frozenset({
     "implSelfCheck", "fixSelfCheck",
     "level", "riskSignals", "stackedOn", "activeRole", "ledger",
     "supersededPrs", "reopen", "questions", "pendingFix", "fixAttempts", "prFixes",
-    "testWriteRequest", "testRulings",
+    "testWriteRequest", "testRulings", "issueChange", "issueKept", "issueUnread",
 })
 
 LEDGER_STATUSES = frozenset({"open", "followed", "decided", "changed", "failed", "unverified", "filled"})
@@ -580,6 +580,8 @@ def _update_locked(ctx_file: str, task_id: str, step: str, status: str, ts: str,
             raise GuardError("test-write를 기록할 수 없다: 테스트 이견으로 다시 온 실행인데 테스트를 고친 커밋이 없다. "
                              "context `pendingTestDispute.items`에 적힌 테스트를 고치거나 지워 커밋한다")
         ctx.pop("pendingTestDispute", None)
+    if step == "test-write":
+        ctx.pop("issueChange", None)   # 바뀐 이슈를 명세와 테스트에 모두 옮겼다
     if remove_steps:
         _remove_steps(ctx, remove_steps)
     if step != "-":

@@ -45,7 +45,8 @@ L2·L3 작업의 산출물을 `work/<TASK-ID>/`에 쓰고 커밋한 뒤 draft PR
    - intent 미승인 → 사용자가 수정을 요청했으면 intent를 고친다. 아니면 Step 7의 "승인 대기" 요약만 출력하고 종료
    - intent 승인, `spec.md` 없음 → spec (spec도 같은 방식으로 확인) → 그다음 plan
 5. **답변 대기 중인 질문**: context `questions`에 `answer`가 없는 항목이 있으면 Step 2.5의 "답 받기"부터 한다. 구버전 `openQuestions`가 남아 있으면 그 코멘트(`commentUrl`) 뒤에 승인자가 남긴 답을 PR에서 찾아 반영하고 `--patch '{"openQuestions":null}'`로 지운다.
-6. `docs/approach/<TASK-ID>.approach.md`(구버전 산출물)가 있으면 경고 1줄만 남긴다. 옮기거나 지우지 않는다.
+6. **바뀐 이슈 반영**: context에 `issueChange`가 있으면 명세를 쓴 뒤 이슈가 바뀌어 다시 온 것이다. `changes`(바뀐 줄)와 `note`(담당자의 지시, 이슈보다 우선한다)를 이미 있는 산출물과 대조해 달라진 곳만 고쳐 커밋한다. L3는 승인된 intent·spec도 영향이 있으면 고치고 다시 승인을 받는다. 고칠 것이 없으면 그대로 둔다. 이미 받은 답은 지키고, 바뀐 내용과 어긋나거나 새로 정할 것만 Step 2.5로 묻는다. `issueChange`는 지우지 않는다(test-write가 이어서 쓴다).
+7. `docs/approach/<TASK-ID>.approach.md`(구버전 산출물)가 있으면 경고 1줄만 남긴다. 옮기거나 지우지 않는다.
 
 사용자에게 1줄로 알린다 — 예: `📐 L3 — intent 승인 확인(@po-kim, 3f1b7d5) → spec 작성`.
 

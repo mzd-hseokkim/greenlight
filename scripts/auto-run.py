@@ -18,6 +18,9 @@ begin: 실행 잠금을 잡고 Jira 답을 반영한 뒤 실행할 수 있는지
     처리한 요청에는 end가 답글을 달고 context `prFixes`에 남긴다. PR을 읽지 못하면 실행하지 않는다(retryable).
     GREENLIGHT_FIX_FILE=<JSON 절대 경로>면 외부 실행기가 적은 CI 실패와 변경 요청 리뷰도 같은 길로 넘긴다
     (형식은 docs/run-log/README.md "고칠 내용 넘기기"). 파일이 없거나 형식이 틀리면 aborted(retryable: false)로 끝난다.
+    시작한 작업이면 이슈를 새로 읽어 제목·본문·첨부·연결된 이슈를 context `cachedIssue`와 비교한다. 명세(L1은 테스트)를 쓰기 전이면
+    새 내용으로 바꾸고, 쓴 뒤면 `issue-changed` 질문을 남긴다. "반영한다"는 답이면 approach부터 단계 기록을 지우고 바뀐 줄을
+    `issueChange`에 남긴다. 읽지 못하면 저장한 내용으로 진행하고 notes와 `issueUnread`에 남긴다.
 
 end: 테스트 이견(test_dispute)과 결정 요청(awaiting_decision), 검증 미통과로 끝난 결과(scope_shortfall·fix_exhausted·fix_unconverged),
     통과했지만 경고가 남은 결과(completed + context `verifyResult.warnings`)를 질문으로 바꾸고, 답할 사람이 세션에 없는 질문을
@@ -40,6 +43,8 @@ Exit: 0 (실행 여부는 출력으로 판단) / 2 인자·context 오류
 
 from __future__ import annotations
 
+import difflib
+import hashlib
 import importlib.util
 import json
 import os
@@ -81,6 +86,11 @@ STUCK_OPTIONS = [
 WARNING_OPTIONS = [
     {"label": "고친다", "effect": "경고를 고치고 재검증한다. 일부만 고치려면 메모에 적는다 (예: 메모: W2만)"},
     {"label": "그대로 둔다", "effect": "고치지 않고 리뷰 요청 준비로 끝낸다"}]
+
+# 명세를 쓴 뒤 이슈가 바뀌었다 → "반영할까요" 질문. 답은 refresh_issue가 처리한다
+ISSUE_OPTIONS = [
+    {"label": "반영한다", "effect": "명세부터 다시 진행한다. 답한 질문과 커밋은 남는다"},
+    {"label": "반영하지 않는다", "effect": "저장한 내용으로 이어 간다. 이슈를 또 고치면 다시 묻는다"}]
 
 
 class RunError(Exception):
@@ -504,6 +514,115 @@ def save_resume(key: str, files: list[str], resume: dict) -> None:
         "fixAttempts": resume.get("fixAttempts") or None})
 
 
+# ---------------------------------------------------------------- 시작한 뒤 고친 이슈
+
+ISSUE_PARTS = {"summary": "제목", "description": "본문", "attachments": "첨부", "issuelinks": "연결된 이슈"}
+
+
+def issue_view(key: str, issue: dict) -> dict[str, list[str]]:
+    """작업 내용을 정하는 부분만 줄 목록으로 편다. 상태, 앞 이슈의 진행, 플러그인이 올린 사본은 바뀌어도 내용이 아니다."""
+    def link(x: dict) -> str:
+        kind = x.get("type") or x.get("relation_type") or ""
+        name = (kind.get("name") or "") if isinstance(kind, dict) else str(kind)
+        if x.get("inwardIssue") or x.get("outwardIssue"):
+            way = "inward" if x.get("inwardIssue") else "outward"
+            return f"{(kind.get(way) if isinstance(kind, dict) else None) or name} {x[way + 'Issue'].get('key')}"
+        return " ".join(str(v) for v in (name, x.get("issue_id"), x.get("issue_to_id")) if v)
+
+    return {
+        "summary": [str(issue.get("summary") or "").strip()],
+        "description": [line.rstrip() for line in str(issue.get("description") or "").strip().splitlines()],
+        "attachments": sorted(f"{a.get('filename')} (id {a.get('id')})" for a in issue.get("attachments") or []
+                              if not str(a.get("filename")).startswith(f"{key}.")),
+        "issuelinks": sorted(link(x) for x in issue.get("issuelinks") or []),
+    }
+
+
+def issue_changes(old: dict[str, list[str]], new: dict[str, list[str]]) -> list[str]:
+    """바뀐 줄을 `추가: …`, `삭제: …`로 적는다. 순서만 바뀐 것도 두 줄로 나온다."""
+    out = []
+    for part, name in ISSUE_PARTS.items():
+        if old[part] == new[part]:
+            continue
+        diff = [d for d in difflib.ndiff(old[part], new[part]) if d[0] in "+-" and d[2:].strip()]
+        prefix = "" if part == "description" else f"{name} "
+        out += [f"{prefix}{'추가' if d[0] == '+' else '삭제'}: {d[2:].strip()}" for d in diff]
+    return out
+
+
+def spec_written(key: str, ctx: dict, root: Path, level: str | None) -> bool:
+    """이슈 내용을 옮겨 적은 산출물(L1은 테스트)이 이미 있는가. L3는 approach를 기록하기 전에도 intent·spec이 있다."""
+    steps = ctx.get("completedSteps") or []
+    if level == "L1":
+        return "test-write" in steps
+    base = f"origin/{ctx.get('baseBranch') or 'main'}"
+    since = f"{base}..HEAD" if _git(root, "rev-parse", "--verify", "--quiet", base) else "HEAD"
+    return "approach" in steps or bool(_git(root, "log", "-1", "--format=%h", since, "--", f"work/{key}/"))
+
+
+def refresh_issue(key: str, files: list[str], level: str | None, notes: list[str]) -> dict | None:
+    """시작할 때 이슈를 새로 읽는다. 바뀌었는데 명세가 이미 있으면 질문을 남긴다. 실행할 수 없으면 그 결과를 돌려준다."""
+    ctx, root = read_ctx(Path(files[0])), Path(files[0]).parent
+    old = ctx.get("cachedIssue") or {}
+    if old.get("key") != key or not old.get("fetchedAt") or "start" not in (ctx.get("completedSteps") or []):
+        return None   # 아직 읽은 적이 없다. 단계가 처음 읽는다
+    ts, keep = upd._now_utc_iso(), ISSUE_OPTIONS[1]["label"]
+    q = next((q for q in ctx.get("questions") or [] if q.get("artifact") == "issue-changed" and q.get("answer") and not q.get("appliedAt")), None)
+    settled = [{"id": q["id"], "appliedAt": ts}] if q else None
+
+    def save(patch: dict | None = None, remove: list[str] | None = None, questions: list[dict] | None = settled) -> None:
+        if ctx.get("issueUnread"):
+            patch = {"issueUnread": None, **(patch or {})}
+        if patch or remove or questions:
+            upd.update_context(files[0], key, "-", "-", ts, patch, remove, questions=questions)
+        for f in files[1:] if remove else []:
+            upd.update_context(f, key, "-", "-", ts, remove_steps=remove)
+
+    try:
+        cli = _load("pms-cli.py")
+        new = cli.cmd_get(cli.Client(cli.load_credentials()), [key], {"fields": "subtasks,issuelinks"})
+    except (SystemExit, Exception) as e:
+        if q and q["answer"]["choice"] != keep:
+            return {"status": "aborted", "retryable": True, "reason": f"바뀐 이슈를 반영하기로 했는데 이슈를 읽지 못했다: {e}"}
+        upd.update_context(files[0], key, "-", "-", ts, {"issueUnread": {"at": ts, "reason": str(e)}})
+        notes.append(unread_note(read_ctx(Path(files[0]))))
+        return None
+    now = issue_view(key, new)
+    was = {**now, **{p: v for p, v in issue_view(key, old).items() if p in old}}   # 옛 버전이 저장하지 않은 부분은 비교하지 않는다
+    changes = issue_changes(was, now)
+    digest = hashlib.sha256(json.dumps(now, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+    if was == now or digest == ctx.get("issueKept"):
+        save()
+        return None
+    names = ", ".join(n for p, n in ISSUE_PARTS.items() if was[p] != now[p])
+    fresh = {"cachedIssue": {**new, "fetchedAt": ts}, "issueKept": None}
+    if q and q["answer"]["choice"] != keep:
+        said = [s for s in ("" if q["answer"]["choice"] == ISSUE_OPTIONS[0]["label"] else q["answer"]["choice"], q["answer"].get("note")) if s]
+        # 승인과 판정은 옛 명세의 것이다. 답한 질문, 검증 결과, 커밋은 그대로 둔다
+        save({**fresh, "issueChange": {"at": ts, "changes": changes, **({"note": "; ".join(said)} if said else {})},
+              "planApproval": None, "testWriteRequest": None, "testRulings": None, "fixAttempts": None, "handedOver": None},
+             ["approach", "test-write", "impl", "verify"])
+        notes.append(f"바뀐 이슈를 반영해 명세부터 다시 진행한다: {names}")
+        return None
+    if q and q.get("issueDigest") == digest:
+        save({"issueKept": digest})
+        return None
+    if not spec_written(key, ctx, root, level):
+        save(fresh)
+        notes.append(f"시작한 뒤 바뀐 이슈를 읽었다: {names}")
+        return None
+    shown = [c if len(c) <= 200 else c[:200] + "…" for c in changes[:20]]
+    more = [f"- 그 밖에 {len(changes) - 20}줄"] if len(changes) > 20 else []
+    text = "\n".join([f"{'테스트' if level == 'L1' else '명세'}를 쓴 뒤 이슈가 바뀌었습니다({names}). 반영할까요?", *(f"- {c}" for c in shown), *more])
+    save(questions=[*(settled or []), {"artifact": "issue-changed", "stage": "test-write" if level == "L1" else "approach", "class": "blocking",
+                                       "classReason": "반영하면 명세부터 다시 한다", "text": text, "options": ISSUE_OPTIONS, "issueDigest": digest}])
+    return None
+
+
+def unread_note(ctx: dict) -> str:
+    return f"이슈를 읽지 못해 {ctx['cachedIssue']['fetchedAt']}에 저장한 이슈 내용으로 진행했다: {ctx['issueUnread']['reason']}"
+
+
 # ---------------------------------------------------------------- Jira와 PR의 수정 요청
 
 def _pr(gate, ctx: dict, key: str) -> dict | None:
@@ -699,17 +818,24 @@ def begin(key: str, ctx_file: Path, opt: dict) -> dict:
             upd.update_context(files[0], key, "-", "-", ts, {"pendingFix": {"items": items, "requestedAt": ts}, "fixAttempts": None, "handedOver": None})
         if not level:
             return stop("level_unconfirmed", stage="start")
-        waiting = open_questions(ctx)
-        if waiting:
+        for refreshed in (False, True):   # 답을 받은 뒤 이슈를 새로 읽는다. 바뀐 이슈가 질문을 남기면 같은 길로 묻는다
+            if refreshed:
+                blocked = refresh_issue(key, files, level, notes)
+                if blocked:
+                    return stop(**blocked)
+            waiting = open_questions(read_ctx(ctx_file))
+            if not waiting:
+                continue
             if any(q.get("via") == "jira" or q.get("class") == "defaultable" for q in waiting):
                 pull(key, ctx_file, notes)
             publish(key, ctx_file, root, notes)
             waiting = open_questions(read_ctx(ctx_file))
-        if waiting:
-            mine = [q for q in waiting if q.get("via") != "jira"]
-            if mine and not opt["no_ask"] and not headless():
-                return {"ready": False, "ask": brief(mine), "open": brief(waiting), "notes": notes}
-            return stop("awaiting_answers", stage=stage_of(waiting), awaitingKind="answers")
+            if waiting:
+                mine = [q for q in waiting if q.get("via") != "jira"]
+                if mine and not opt["no_ask"] and not headless():
+                    return {"ready": False, "ask": brief(mine), "open": brief(waiting), "notes": notes}
+                return stop("awaiting_answers", stage=stage_of(waiting), awaitingKind="answers")
+        ctx = read_ctx(ctx_file)
         external = gln.external_test_writer()
         if external:
             take_test_result(key, files, read_ctx(ctx_file))
@@ -774,6 +900,8 @@ def end(key: str, ctx_file: Path, token: str | None, text: str) -> dict:
             publish(key, ctx_file, root, notes)
         settle_fixes(key, ctx_file, root, verified, notes)
         ctx = read_ctx(ctx_file)
+        if ctx.get("issueUnread"):
+            notes.append(unread_note(ctx))
         return {"result": result, "open": brief(open_questions(ctx)), "approveLine": approve_line(key, result, root),
                 "notes": notes, "runLog": write_log(key, result, ctx, root)}
     finally:

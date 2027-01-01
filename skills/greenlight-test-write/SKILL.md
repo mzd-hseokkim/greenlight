@@ -64,6 +64,8 @@ allowed-tools:
 
 6. **중단된 실행 이어 가기**: context에 `testWrite`가 없는데 `git log --format=%h --grep='^test(<TASK-ID>)' origin/<base>..HEAD`에 커밋이 있으면 테스트를 새로 쓰지 않는다. 커밋이 수용 조건을 모두 다루는지만 보고, 빠진 것이 있으면 더 쓴다. 그다음 Step 3의 판정과 Step 5의 기록을 한다(L2·L3는 push도).
 
+7. **바뀐 이슈로 다시 온 경우**: context에 `issueChange`가 있으면 지금 spec(L1은 이슈 본문)과 기존 테스트를 대조해 빠진 테스트를 더하고, 없어지거나 바뀐 조건의 테스트는 지우거나 고친다. 근거는 `testExpectationChanges`의 `reason`에 `이슈 변경: <바뀐 줄>`로 적는다. 구현이 이미 있어 모두 통과하면 `--guards-only`를 붙이고, 고칠 것이 없으면 커밋 없이 Step 5로 간다.
+
 ### Step 1: 테스트 대상 정리
 
 - **L2·L3**: `work/<TASK-ID>/spec.md`의 수용 조건과 `plan.md`의 "검증 방법" 표. 표가 정한 방법과 테스트 이름·위치를 따른다. `일회성 명령`인 AC는 테스트를 쓰지 않는다(검증 세션이 명령을 돌린다).
