@@ -15,6 +15,7 @@ begin: 실행 잠금을 잡고 Jira 답을 반영한 뒤 실행할 수 있는지
     --no-ask 또는 GREENLIGHT_HEADLESS=1이면 ask를 돌려주지 않는다.
     --fix는 context `pendingFix`에 남아, 중간에 멈춰도 다음 begin이 수정부터 이어 간다.
     구현이 끝난 작업이면 Jira와 PR의 `FIX <고칠 것>` 코멘트도 읽어 같은 길로 넘긴다(형식·인정 범위는 pms-cli.py, sdlc-gate.py).
+    계획을 승인받기 전(명세를 썼고 테스트를 쓰기 전)의 `FIX`는 산출물 수정 요청이다. context `artifactFix`에 남기고 approach부터 다시 돈다.
     처리한 요청에는 end가 답글을 달고 context `prFixes`에 남긴다. PR을 읽지 못하면 실행하지 않는다(retryable).
     GREENLIGHT_FIX_FILE=<JSON 절대 경로>면 외부 실행기가 적은 CI 실패와 변경 요청 리뷰도 같은 길로 넘긴다
     (형식은 docs/run-log/README.md "고칠 내용 넘기기"). 파일이 없거나 형식이 틀리면 aborted(retryable: false)로 끝난다.
@@ -683,14 +684,18 @@ def ci_fix(ci: dict, root: Path, pr: dict | None, notes: list[str]) -> list[dict
     return [{"id": f"ci:{sha}", "url": url, "thread": None, "items": [f"CI 검사 실패: {names} — 로컬에서 재현해 고친다"]}]
 
 
-def collect_fixes(key: str, ctx_file: Path, root: Path, notes: list[str]) -> list[str]:
+def collect_fixes(key: str, ctx_file: Path, root: Path, level: str | None, notes: list[str]) -> list[str]:
     """Jira와 PR, 외부 실행기의 새 수정 요청을 context `prFixes`에 적고 고칠 것을 돌려준다. Jira 요청의 id는 `j`로 시작한다."""
     given = read_fix_file()
     ctx = read_ctx(ctx_file)
-    if "impl" not in (ctx.get("completedSteps") or []):
+    steps = ctx.get("completedSteps") or []
+    draft = level != "L1" and "test-write" not in steps and spec_written(key, ctx, root, level)   # 계획을 승인받기 전
+    if "impl" not in steps:
         if given["ci"] or given["reviews"]:
             notes.append("GREENLIGHT_FIX_FILE의 요청을 반영하지 않았다: 구현이 아직 끝나지 않았다")
-        return []
+        if not draft:
+            return []
+        given = {"ci": None, "reviews": []}
     known = ctx.get("prFixes") or []
     seen = {k["id"] for k in known}
     reviews = [n for n in given["reviews"] if f"v{n}" not in seen]
@@ -707,40 +712,48 @@ def collect_fixes(key: str, ctx_file: Path, root: Path, notes: list[str]) -> lis
         notes.append(f"반영하지 않은 수정 요청: 열린 PR이 없다 (리뷰 {', '.join(map(str, reviews))})")
     if given["ci"] and f"ci:{given['ci']['headSha'].lower()}" not in seen:
         todo += ci_fix(given["ci"], root, pr, notes)
-    new = [{**f, "pr": pr["number"] if pr else None, "head": _git(root, "rev-parse", "HEAD")}
+    new = [{**f, "pr": pr["number"] if pr else None, "head": _git(root, "rev-parse", "HEAD"), **({"artifact": True} if draft else {})}
            for f in todo if f["id"] not in seen]
     if not new:
         return []
     items = [f"{i} (요청: {f['url']})" for f in new for i in f["items"]]
     ts = upd._now_utc_iso()
-    pending = list(dict.fromkeys([*((ctx.get("pendingFix") or {}).get("items") or []), *items]))
+    slot = "artifactFix" if draft else "pendingFix"
+    pending = {"items": list(dict.fromkeys([*((ctx.get(slot) or {}).get("items") or []), *items])), "requestedAt": ts}
+    if draft:
+        for i, f in enumerate(ctx_files(root, ctx, ctx_file)):
+            upd.update_context(f, key, "-", "-", ts, {"prFixes": [*known, *new], slot: pending} if i == 0 else None, ["approach"])
+        notes.append(f"산출물 수정 요청 {len(items)}건을 읽었다")
+        return items
     # 한 번에 적는다 — 요청만 적히고 pendingFix가 빠지면 처리한 것으로 보인다
     upd.update_context(str(ctx_file), key, "-", "-", ts,
-                       {"prFixes": [*known, *new], "pendingFix": {"items": pending, "requestedAt": ts}, "fixAttempts": None, "handedOver": None})
+                       {"prFixes": [*known, *new], slot: pending, "fixAttempts": None, "handedOver": None})
     notes.append(f"수정 요청 {len(items)}건을 읽었다")
     return items
 
 
 def settle_fixes(key: str, ctx_file: Path, root: Path, status: str | None, notes: list[str]) -> None:
-    """수정이 끝난 요청(pendingFix가 비었다)을 기록하고 답글을 단다. 답글이 실패하면 다음 실행이 다시 단다."""
+    """수정이 끝난 요청(pendingFix, 산출물 요청이면 artifactFix가 비었다)을 기록하고 답글을 단다. 답글이 실패하면 다음 실행이 다시 단다."""
     ctx = read_ctx(ctx_file)
     fixes = ctx.get("prFixes") or []
-    if ctx.get("pendingFix") or all(f.get("repliedAt") for f in fixes):
+    ready = [f for f in fixes if not f.get("repliedAt") and not ctx.get("artifactFix" if f.get("artifact") else "pendingFix")]
+    if not ready:
         return
     def save() -> None:
         upd.update_context(str(ctx_file), key, "-", "-", upd._now_utc_iso(), {"prFixes": fixes})
 
-    for f in fixes:
+    for f in ready:
         if not f.get("doneAt"):
-            commits = _git(root, "log", "--format=%h", "--fixed-strings", f"--grep=fix({key})", f"{f['head']}..HEAD").split()
+            which = ["--", *(f"work/{key}/{n}.md" for n in ("intent", "spec", "plan"))] if f.get("artifact") else []
+            commits = _git(root, "log", "--format=%h", *([] if which else ["--fixed-strings", f"--grep=fix({key})"]), f"{f['head']}..HEAD", *which).split()
             f.update(doneAt=upd._now_utc_iso(), commits=commits[::-1])
     save()
     verdict = "재검증을 통과했습니다." if status == "completed" else "재검증은 아직 통과하지 않았습니다."
-    for f in fixes:
-        if f.get("repliedAt"):
-            continue
-        text = (f"수정했습니다: {', '.join(f['commits'])}. {verdict}" if f["commits"]
-                else "코드를 바꾸지 않고 끝났습니다. 원하는 결과가 아니면 새 코멘트에 `FIX`로 다시 적어 주세요.")
+    after = {"awaiting_approval": " 새 커밋으로 다시 승인을 요청했습니다.", None: ""}.get(status, " 고친 계획으로 이어서 진행했습니다.")
+    for f in ready:
+        text = (f"산출물을 고쳤습니다: {', '.join(f['commits'])}.{after}" if f["commits"] and f.get("artifact")
+                else f"수정했습니다: {', '.join(f['commits'])}. {verdict}" if f["commits"]
+                else f"{'산출물을' if f.get('artifact') else '코드를'} 바꾸지 않고 끝났습니다. 원하는 결과가 아니면 새 코멘트에 `FIX`로 다시 적어 주세요.")
         try:
             if f["id"].startswith("j"):
                 cli = _load("pms-cli.py")
@@ -806,7 +819,7 @@ def begin(key: str, ctx_file: Path, opt: dict) -> dict:
         files = ctx_files(root, ctx, ctx_file)
         settle_fixes(key, ctx_file, root, None, notes)
         try:
-            collect_fixes(key, ctx_file, root, notes)
+            collect_fixes(key, ctx_file, root, level, notes)
         except FixFileError as e:
             return stop("aborted", retryable=False, reason=str(e))
         except Exception as e:   # 읽지 못한 채 진행하면 요청을 남겨 두고 완료로 끝난다
@@ -898,6 +911,8 @@ def end(key: str, ctx_file: Path, token: str | None, text: str) -> dict:
         result = to_question(key, ctx_file, result, notes)
         if result["status"] == "awaiting_answers":
             publish(key, ctx_file, root, notes)
+        if verified == "awaiting_approval" and read_ctx(ctx_file).get("artifactFix"):   # L3의 intent·spec 단계는 approach를 기록하지 않는다
+            upd.update_context(str(ctx_file), key, "-", "-", upd._now_utc_iso(), {"artifactFix": None})
         settle_fixes(key, ctx_file, root, verified, notes)
         ctx = read_ctx(ctx_file)
         if ctx.get("issueUnread"):

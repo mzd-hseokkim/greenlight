@@ -79,7 +79,7 @@ cd "<worktreePath>" && python3 "<sdlc-gate.py>" pr-state <KEY>
 | merged_to_stack | 앞 태스크 브랜치로만 머지됨 — 완료하지 않고 리포트에 한 줄 남긴다 |
 | closed | 격리 `pr-closed` |
 
-출력의 `fixRequests`가 1 이상이면 Jira나 PR에 사람이 남긴 수정 요청이 있다. build 대상으로 기억한다(이번 run에 build가 없으면 리포트 "수정 요청 있음"). `fixIgnored`는 권한이 없는 사람의 요청이다. 리포트에 작성자와 URL을 한 줄로 남긴다.
+출력의 `fixRequests`가 1 이상이면 Jira나 PR에 사람이 남긴 수정 요청이 있다. `impl`이 기록된 태스크는 build 대상, 그 전이면 plan 대상으로 기억한다(이번 run에 그 패스가 없으면 리포트 "수정 요청 있음"). `fixIgnored`는 권한이 없는 사람의 요청이다. 리포트에 작성자와 URL을 한 줄로 남긴다.
 
 `mergeable`이 `UNKNOWN`이면 GitHub가 아직 계산 중이다 — 이번 run에서는 판단하지 않는다.
 
@@ -103,7 +103,7 @@ worktree에 커밋하지 않은 변경이 있으면 이번 run에서는 재정�
 
 ## Step 4: plan — 산출물과 승인 요청
 
-대상: `level`이 L2·L3이고 `completedSteps`에 `approach`가 없거나, L3로 intent·spec 단계에 있는 태스크(context로는 구분이 안 되므로 `approach` 미기록 L2·L3 전부).
+대상: `level`이 L2·L3이고 `completedSteps`에 `approach`가 없거나, L3로 intent·spec 단계에 있는 태스크(context로는 구분이 안 되므로 `approach` 미기록 L2·L3 전부), 승인 대기 중에 수정 요청(`fixRequests`)이 온 태스크.
 
 태스크마다 Step 7의 **실행 절차**로 auto를 부르되 `--stop-after approach`를 붙인다. 구현은 build 패스가 base를 맞춘 뒤에 한다. 기대 결과는 `awaiting_approval`이나 `plan_ready`다(그 외 status는 Step 7 표로 처리). 이 패스는 독립·의존 구분 없이 산출물만 쓴다 — 산출물은 문서라 base와 충돌하지 않는다.
 

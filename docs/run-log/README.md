@@ -75,7 +75,7 @@ docs/run-log/
 | 중복 실행 | 같은 worktree에서 이미 돌고 있으면 `already_running`으로 끝난다. 죽은 실행의 잠금은 다음 실행이 회수한다. 실행한 프로세스를 알 수 없는 환경이면 2시간 동안 변화가 없을 때 회수한다 |
 | 재개 신호 — 답 | `python3 scripts/pms-cli.py answers pull <KEY> --ctx <worktree>/.greenlight-context.json` 출력의 `all_answered`가 `true` |
 | 재개 신호 — 승인 | worktree에서 `python3 scripts/sdlc-gate.py check <KEY> <intent\|spec\|plan>`의 exit code 0. L2의 `spec·plan`은 `plan`만 확인한다 |
-| 재개 신호 — 수정 요청 | worktree에서 `python3 scripts/sdlc-gate.py pr-state <KEY>` 출력의 `fixRequests`가 1 이상 (Jira 이슈 코멘트와 PR의 `FIX`를 합친 수) |
+| 재개 신호 — 수정 요청 | worktree에서 `python3 scripts/sdlc-gate.py pr-state <KEY>` 출력의 `fixRequests`가 1 이상 (Jira 이슈 코멘트와 PR의 `FIX`를 합친 수). 승인을 기다리는 동안에는 산출물(intent·spec·plan) 수정 요청이고(v1.11.0), 다음 auto가 고쳐 다시 승인을 요청한다. 계획 승인 뒤 구현 전의 요청은 구현이 끝난 뒤에 센다 |
 | 실행시킨 사람 | 환경 변수 `GREENLIGHT_OPERATOR=<GitHub 로그인>`이 있으면 본인 승인을 `gh` 계정 대신 이 사람으로 판정한다. 실행기는 직접 확인한 로그인만 넘기고, 모르면 주지 않는다. 답과 `FIX`의 작성자 확인에는 쓰지 않는다 (v1.5.0) |
 | 고칠 내용 넘기기 | 환경 변수 `GREENLIGHT_FIX_FILE=<JSON 파일의 절대 경로>`로 CI 실패와 변경 요청 리뷰를 넘긴다. 아래 "고칠 내용 넘기기" 참고 (v1.4.0) |
 | 테스트 작성 세션 분리 | 환경 변수 `GREENLIGHT_EXTERNAL_TEST_WRITER=1`이면 auto가 테스트 작성 에이전트를 부르지 않고 `test_write_needed`로 끝난다. 실행기가 테스트 작성 세션을 따로 띄운다. 아래 "테스트 작성 세션 분리" 참고 (v1.8.0) |

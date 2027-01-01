@@ -490,7 +490,8 @@ class CheckTest(unittest.TestCase):
     def test_pr_state(self):
         conflicting = pr([], draft=False)
         conflicting["mergeable"] = "CONFLICTING"
-        with mock.patch.object(m, "fetch_pr", return_value=conflicting):
+        with mock.patch.object(m, "fetch_pr", return_value=conflicting), mock.patch.object(m, "fix_requests", return_value=([], [])), \
+                mock.patch.object(m, "jira_fix_count", return_value=0):
             st = m.pr_state("K-1")
             self.assertEqual((st["state"], st["mergeable"]), ("ready", "CONFLICTING"))
         merged = pr([], state="MERGED")
@@ -499,6 +500,14 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(m.pr_state("K-1")["mergeCommit"], "abc")
         with mock.patch.object(m, "fetch_pr", return_value=None):
             self.assertEqual(m.pr_state("K-1"), {"state": "none"})
+
+    def test_pr_state_counts_requests_while_awaiting_approval(self):
+        found = [{"id": "c1", "url": "u", "thread": None, "items": ["x"]}]
+        for steps, level, n in ((["start", "approach"], "L2", 2), (["start"], "L3", 2), (["start", "approach", "test-write"], "L2", 0),
+                                (["start", "approach", "test-write", "impl"], "L2", 2), (["start"], "L1", 0)):
+            with mock.patch.object(m, "fetch_pr", return_value=pr([])), mock.patch.object(m, "load_context", return_value={"completedSteps": steps, "level": level}), \
+                    mock.patch.object(m, "fix_requests", return_value=(found, [])), mock.patch.object(m, "jira_fix_count", return_value=1):
+                self.assertEqual(m.pr_state("K-1")["fixRequests"], n, steps)
 
     def test_pr_state_merged_into_stack(self):
         def merged(base, at, oid):

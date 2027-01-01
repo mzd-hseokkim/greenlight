@@ -502,6 +502,85 @@ class AutoRunTest(AutoRunCase):
         self.write()
         self.assertEqual(self.begin()["args"]["fixItems"], [])
 
+    # ---- 승인 대기 중의 산출물 수정 요청 (ANSP-88)
+
+    def draft(self, name="spec", text="x", subject="docs(K-1): spec·plan"):
+        """산출물을 커밋한다."""
+        f = self.root / "work" / "K-1" / f"{name}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+        for a in (["add", "work"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", subject]):
+            subprocess.run(["git", *a], cwd=self.root, check=True)
+
+    def awaiting(self, *ids, steps=("start", "approach"), **ctx):
+        self.pr_fix(*ids)
+        self.write(completedSteps=list(steps), **ctx)
+        self.draft()
+
+    def test_request_while_awaiting_approval_rewrites_the_artifacts_once(self):
+        self.awaiting("c1", questions=[self.question(answer={"choice": "A"})])
+        out = self.begin()
+        self.assertEqual((out["ready"], out["args"]["completedSteps"], out["args"]["fixItems"]), (True, ["start"], []))
+        self.assertEqual(self.ctx()["artifactFix"]["items"], ["a.ts:1 — c1 (요청: https://gh/c1)"])
+        self.draft(text="고침")
+        m.upd.update_context(str(self.ctx_file), "K-1", "approach", "-", m.upd._now_utc_iso())
+        self.end(out["token"], status="awaiting_approval", artifact="spec·plan")
+        self.assertNotIn("artifactFix", self.ctx())
+        self.assertRegex(FakeGate.replies[0][1], r"^산출물을 고쳤습니다: [0-9a-f]+\. 새 커밋으로 다시 승인을 요청했습니다\.$")
+        again = self.begin()
+        self.assertEqual((again["args"]["completedSteps"], len(FakeGate.replies)), (["start", "approach"], 1))
+        self.assertEqual(self.ctx()["questions"][0]["answer"], {"choice": "A"})
+
+    def test_jira_request_while_awaiting_approval(self):
+        self.awaiting()
+        self.cli.fixes = [{"id": "j9", "url": "https://j/9", "thread": None, "items": ["AC-02를 나눈다"]}]
+        out = self.begin()
+        self.assertEqual(self.ctx()["artifactFix"]["items"], ["AC-02를 나눈다 (요청: https://j/9)"])
+        m.upd.update_context(str(self.ctx_file), "K-1", "approach", "-", m.upd._now_utc_iso())
+        self.end(out["token"], status="awaiting_approval")
+        self.assertIn("산출물을 바꾸지 않고", self.cli.fix_replies[0][1])
+
+    def test_l3_request_is_done_when_the_artifact_waits_again(self):
+        self.awaiting("c1", steps=["start"], level="L3")   # intent·spec 단계는 approach를 기록하지 않는다
+        out = self.begin()
+        self.assertIn("artifactFix", self.ctx())
+        self.draft(text="고침", subject="docs(K-1): intent 수정")
+        self.end(out["token"], status="awaiting_approval", artifact="intent")
+        self.assertNotIn("artifactFix", self.ctx())
+        self.assertEqual(len(FakeGate.replies), 1)
+
+    def test_interrupted_artifact_fix_continues(self):
+        self.awaiting("c1")
+        self.end(self.begin()["token"], status="aborted")
+        self.assertEqual(FakeGate.replies, [])
+        self.assertEqual(self.begin()["args"]["completedSteps"], ["start"])
+        self.assertEqual(len(self.ctx()["artifactFix"]["items"]), 1)
+
+    def test_artifact_fix_waits_for_the_question_it_raised(self):
+        self.awaiting("c1")
+        token = self.begin()["token"]
+        m.upd.update_context(str(self.ctx_file), "K-1", "-", "-", m.upd._now_utc_iso(), questions=[{k: v for k, v in self.question(artifact="plan").items() if k != "id"}])
+        self.end(token, status="awaiting_answers", stage="approach")
+        self.assertIn("artifactFix", self.ctx())
+        self.assertEqual(FakeGate.replies, [])
+
+    def test_self_approved_run_says_it_went_on(self):
+        self.awaiting("c1")
+        out = self.begin()
+        self.draft(text="고침")
+        m.upd.update_context(str(self.ctx_file), "K-1", "approach", "-", m.upd._now_utc_iso())
+        self.end(out["token"], status="plan_ready")
+        self.assertRegex(FakeGate.replies[0][1], r"고친 계획으로 이어서 진행했습니다\.$")
+
+    def test_l1_and_unwritten_spec_do_not_take_artifact_requests(self):
+        self.pr_fix("c1")
+        self.write(completedSteps=["start"])
+        self.begin()
+        self.assertNotIn("artifactFix", self.ctx())
+        self.write(completedSteps=["start"], level="L1")
+        self.begin(force=True)
+        self.assertNotIn("artifactFix", self.ctx())
+
     # ---- 외부 실행기가 넘긴 고칠 내용 (GREENLIGHT_FIX_FILE)
 
     def head(self):
