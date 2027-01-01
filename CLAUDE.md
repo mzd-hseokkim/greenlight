@@ -43,7 +43,7 @@ atlassian MCP 서버는 **선택**(`/greenlight setup --mcp`, 대화 중 ad-hoc 
 - **Cache-First Fetch** (approach/test-write/impl/verify/done): 호출 직전 `.greenlight-context.json`의 `cachedIssue`를 먼저 확인.
   1. `cachedIssue.key === <TASK-ID>`이고 `fetchedAt`이 있으면 그 값 사용 → `pms-cli.py get` 호출 **생략**. 필드 목록은 따지지 않는다(`cachedIssue`는 항상 `get` 출력 전체).
   2. miss면 `pms-cli.py get <KEY> --fields subtasks,issuelinks > <파일>` 후 `context-update.py <KEY> - - <worktree ctx> --cache-issue <파일>`로 저장 (LLM이 JSON을 직접 편집하지 않는다).
-  3. 강제 새로고침은 사용자가 `cachedIssue`를 수동 삭제.
+  3. 새로고침은 `auto-run.py begin`이 실행마다 한다(v1.10.0, 시작한 작업만). 명세를 쓴 뒤 바뀌었으면 `issue-changed` 질문으로 묻고, 반영하면 바뀐 줄을 `issueChange`에 남긴다. 회귀 테스트: `tests/test_auto_run.py` `IssueRefreshTest`. 단계를 직접 실행할 때는 `cachedIssue`를 지우면 새로 읽는다.
   4. `cachedIssue`는 **worktree-local context에만** 기록한다 — `tasks[]`가 있는 aggregate 파일 최상위에는 절대 기록 금지 (스키마 오염; `context-update.py`가 발견 시 자동 제거).
 
 - **공용 스크립트 lookup**: 워크트리 cwd에서는 플러그인 `scripts/`가 직접 보이지 않으므로 호출 직전 lookup으로 절대 경로를 결정한다. 단일 출처: `skills/_shared/script-lookup.md`. 각 스킬은 호출 직전 그 파일을 Read한 뒤 `SCRIPT_NAME` / `OUT_VAR`를 셋업하고 lookup 블록을 실행.

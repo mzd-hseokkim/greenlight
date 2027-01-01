@@ -58,6 +58,13 @@ class FakeCli:
     def __init__(self, answers=None, fail=False):
         self.calls, self.answers, self.fail = [], answers or {}, fail
         self.fixes, self.fix_replies = [], []
+        self.issue = None   # 이슈 추적기의 지금 이슈. None이면 읽지 못한다
+
+    def cmd_get(self, c, a, opt):
+        self.calls.append(("get", opt.get("fields")))
+        if self.issue is None:
+            raise SystemExit("HTTP 503")
+        return json.loads(json.dumps(self.issue))
 
     def load_credentials(self):
         if self.fail:
@@ -89,7 +96,7 @@ class FakeCli:
         self.fix_replies.append((url, text))
 
 
-class AutoRunTest(unittest.TestCase):
+class AutoRunCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name).resolve()
@@ -125,6 +132,12 @@ class AutoRunTest(unittest.TestCase):
     def question(self, **q):
         return {"id": "Q-01", "artifact": "impl", "text": "?", "options": OPTS, "askedAt": "2026-12-18T00:00:00Z", **q}
 
+    def answer(self, choice):
+        qid = m.open_questions(self.ctx())[0]["id"]
+        m.upd.update_context(str(self.ctx_file), "K-1", "-", "-", m.upd._now_utc_iso(), questions=[{"id": qid, "answer": {"choice": choice}}])
+
+
+class AutoRunTest(AutoRunCase):
     # ---- 잠금
 
     def test_second_run_is_refused_until_end(self):
@@ -228,10 +241,6 @@ class AutoRunTest(unittest.TestCase):
         self.assertFalse(m.lock_path(self.root).exists())
 
     # ---- 이견·결정 → 질문 → 이어 가기
-
-    def answer(self, choice):
-        qid = m.open_questions(self.ctx())[0]["id"]
-        m.upd.update_context(str(self.ctx_file), "K-1", "-", "-", m.upd._now_utc_iso(), questions=[{"id": qid, "answer": {"choice": choice}}])
 
     def test_dispute_accepted_restarts_from_test_write(self):
         for stage, steps in (("impl", ["start", "approach", "test-write"]), ("verify-fix", ["start", "approach", "test-write", "impl"])):
@@ -620,6 +629,165 @@ class AutoRunTest(unittest.TestCase):
             return m.upd.main(["x", "K-1", "-", "-", str(self.ctx_file), *a])
         self.assertEqual(upd("--patch", '{"refinedAt":true}'), 0)
         self.assertRegex(self.ctx()["refinedAt"], r"^\d{4}-.*Z$")
+
+
+class IssueRefreshTest(AutoRunCase):
+    """시작한 뒤 고친 이슈 본문을 다음 실행이 읽는다 (ANSP-132)."""
+
+    ISSUE = {"key": "K-1", "summary": "제목", "status": "진행 중", "description": "h2. 수용 기준\n* 하나\n* 둘",
+             "attachments": [{"id": "1", "filename": "화면.png"}],
+             "issuelinks": [{"id": "9", "type": {"name": "Blocks"}, "inwardIssue": {"key": "K-0", "fields": {"status": {"name": "할 일"}}}}]}
+
+    def setUp(self):
+        super().setUp()
+        self.cli.issue = json.loads(json.dumps(self.ISSUE))
+
+    def start(self, steps, **ctx):
+        self.write(completedSteps=steps, cachedIssue={**self.ISSUE, "fetchedAt": "2026-12-18T00:00:00Z"}, **ctx)
+
+    def edit(self, text="h2. 수용 기준\n* 하나\n* 셋"):
+        self.cli.issue["description"] = text
+
+    def ask(self, steps=("start", "approach", "test-write", "impl", "verify"), **ctx):
+        self.start(list(steps), **ctx)
+        self.edit()
+        return self.begin()
+
+    def test_unchanged_issue_writes_nothing(self):
+        self.start(["start", "approach"])
+        self.cli.issue["status"] = "완료"   # 상태와 앞 이슈의 진행은 본문이 아니다
+        self.cli.issue["issuelinks"][0]["inwardIssue"]["fields"]["status"]["name"] = "완료"
+        self.cli.issue["attachments"].append({"id": "2", "filename": "K-1.spec.md"})   # 플러그인이 올린 사본
+        before = self.ctx_file.read_text(encoding="utf-8")
+        out = self.begin()
+        self.assertEqual((out["ready"], out["notes"]), (True, []))
+        self.assertEqual(self.ctx_file.read_text(encoding="utf-8"), before)
+
+    def test_part_the_cache_never_had_is_not_a_change(self):
+        self.write(cachedIssue={"key": "K-1", "summary": "제목", "description": self.ISSUE["description"], "fetchedAt": "2026-12-18T00:00:00Z"})
+        self.assertEqual(self.begin()["notes"], [])
+
+    def test_before_start_is_not_read(self):
+        self.start([])
+        self.assertTrue(self.begin()["ready"])
+        self.assertEqual(self.cli.calls, [])
+
+    def test_changed_issue_before_spec_is_used(self):
+        answered = self.question(artifact="spec", answer={"choice": "A"})
+        self.start(["start"], questions=[answered])
+        self.edit()
+        out = self.begin()
+        self.assertTrue(out["ready"])
+        self.assertIn("본문", out["notes"][0])
+        self.assertIn("셋", self.ctx()["cachedIssue"]["description"])
+        self.assertEqual(self.ctx()["questions"], [answered])
+
+    def test_l1_uses_it_until_tests_are_written(self):
+        self.start(["start"], level="L1")
+        self.edit()
+        self.assertTrue(self.begin(force=True)["ready"])
+        self.start(["start", "test-write"], level="L1")
+        self.assertIn("ask", self.begin(force=True))
+
+    def test_attachment_and_link_changes_count(self):
+        self.start(["start"])
+        self.cli.issue["attachments"].append({"id": "3", "filename": "새 화면.png"})
+        self.cli.issue["issuelinks"] = []
+        note = self.begin()["notes"][0]
+        self.assertIn("첨부", note)
+        self.assertIn("연결된 이슈", note)
+
+    def test_changed_issue_after_spec_is_asked_and_nothing_moves(self):
+        out = self.ask()
+        q = out["ask"][0]
+        self.assertEqual(q["artifact"], "issue-changed")
+        self.assertIn("삭제: * 둘", q["text"])
+        self.assertIn("추가: * 셋", q["text"])
+        ctx = self.ctx()
+        self.assertIn("둘", ctx["cachedIssue"]["description"])
+        self.assertEqual(ctx["completedSteps"], ["start", "approach", "test-write", "impl", "verify"])
+        self.begin()   # 답하기 전에 다시 불러도 질문은 하나다
+        self.assertEqual(len(self.ctx()["questions"]), 1)
+
+    def test_written_l3_intent_counts_as_spec(self):
+        self.start(["start"], level="L3")
+        (self.root / "work" / "K-1").mkdir(parents=True)
+        (self.root / "work" / "K-1" / "intent.md").write_text("x", encoding="utf-8")
+        for a in (["add", "work"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "docs(K-1): intent"]):
+            subprocess.run(["git", *a], cwd=self.root, check=True)
+        self.edit()
+        self.assertIn("ask", self.begin())
+
+    def test_headless_question_goes_to_jira(self):
+        with mock.patch.dict(os.environ, {"GREENLIGHT_HEADLESS": "1"}):
+            out = self.ask()
+        self.assertEqual((out["result"]["status"], out["result"]["stage"]), ("awaiting_answers", "approach"))
+        self.assertEqual(out["open"][0]["commentUrl"], "https://j/c1")
+
+    def test_reflect_restarts_from_spec_and_keeps_records(self):
+        old = self.question(answer={"choice": "A"})
+        self.ask(questions=[old], planApproval={"sha": "x"}, verifyResult={"acMet": 1})
+        self.answer("반영한다")
+        out = self.begin()
+        ctx = self.ctx()
+        self.assertEqual((out["ready"], out["args"]["completedSteps"]), (True, ["start"]))
+        self.assertIn("셋", ctx["cachedIssue"]["description"])
+        self.assertNotIn("planApproval", ctx)
+        self.assertIn("추가: * 셋", ctx["issueChange"]["changes"])
+        self.assertEqual((ctx["questions"][0], ctx["verifyResult"]), (old, {"acMet": 1}))
+        self.end(out["token"], status="awaiting_approval")
+        self.assertTrue(self.begin()["ready"])   # 같은 본문을 다시 묻지 않는다
+
+    def test_own_words_reflect_with_the_note(self):
+        self.ask()
+        self.answer("셋만 반영")
+        self.begin()
+        self.assertEqual(self.ctx()["issueChange"]["note"], "셋만 반영")
+
+    def test_keep_goes_on_and_is_not_asked_again(self):
+        self.ask()
+        self.answer("반영하지 않는다")
+        out = self.begin()
+        self.assertTrue(out["ready"])
+        self.assertIn("verify", out["args"]["completedSteps"])
+        self.assertIn("둘", self.ctx()["cachedIssue"]["description"])
+        self.end(out["token"], status="completed")
+        self.assertTrue(self.begin(force=True)["ready"])
+        self.edit("또 바꿈")
+        self.assertIn("또 바꿈", self.begin(force=True)["ask"][0]["text"])
+
+    def test_keep_does_not_cover_a_later_edit(self):
+        self.ask()
+        self.answer("반영하지 않는다")
+        self.edit("또 바꿈")
+        self.assertIn("또 바꿈", self.begin()["ask"][0]["text"])
+
+    def test_unreadable_issue_goes_on_and_says_so(self):
+        self.start(["start", "approach"])
+        self.cli.issue = None
+        out = self.begin()
+        self.assertTrue(out["ready"])
+        self.assertIn("저장한 이슈 내용", out["notes"][0])
+        self.assertIn("HTTP 503", self.ctx()["issueUnread"]["reason"])
+        self.assertIn("저장한 이슈 내용", self.end(out["token"], status="completed")["notes"][0])
+        self.cli.issue = dict(self.ISSUE)
+        self.begin()
+        self.assertNotIn("issueUnread", self.ctx())
+
+    def test_reflect_waits_until_the_issue_is_readable(self):
+        self.ask()
+        self.answer("반영한다")
+        self.cli.issue = None
+        out = self.begin()
+        self.assertEqual((out["result"]["status"], out["result"]["retryable"]), ("aborted", True))
+        self.cli.issue = {**self.ISSUE, "description": "새 본문"}
+        self.assertEqual(self.begin()["args"]["completedSteps"], ["start"])
+
+    def test_recording_tests_ends_the_change(self):
+        self.start(["start", "approach"], issueChange={"changes": ["x"]})
+        m.upd.update_context(str(self.ctx_file), "K-1", "test-write", "-", m.upd._now_utc_iso())
+        self.assertNotIn("issueChange", self.ctx())
+
 
 
 class SyncBaseTest(unittest.TestCase):
