@@ -33,7 +33,7 @@ Worktree: <worktree 절대경로>
 Scripts: <플러그인 scripts 절대경로>
 수용 조건 출처: <work/<KEY>/spec.md | 아래 L1 AC 목록>
 <L1이면 이슈 AC 또는 PR 본문 "변경 내용"을 여기에 붙인다>
-test 커밋: <context testWrite.commit | 없음(사유: testWriteSkipped)>
+test 커밋: <context testWrite.commit | 없음> (생략 사유·일회성 명령: <testWriteSkipped | 없음>)
 껍데기 커밋: <context testWrite.stubCommit | 없음>
 이슈 원문: <scratchpad>/<TASK-ID>.issue.md (재현 절차·기대 동작, 재오픈 사유)
 검증 범위: <전체 | 재검증 — since <커밋>, 바뀐 파일 <files>, 직전 판정 <work/<KEY>/evidence/verification.md | L1이면 context verifyResult: 모두 충족, 경고 목록>>

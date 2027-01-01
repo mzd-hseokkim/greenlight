@@ -11,6 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+# 이 컴퓨터에서 실제로 도는 verify와 차례를 다투지 않게 잠금 폴더를 나눈다
+_slots = tempfile.TemporaryDirectory()
+os.environ["GREENLIGHT_VERIFY_SLOT_DIR"] = _slots.name
+
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "auto-loop.py"
 spec = importlib.util.spec_from_file_location("auto_loop", SCRIPT)
 m = importlib.util.module_from_spec(spec)

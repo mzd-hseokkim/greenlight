@@ -13,6 +13,12 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+# 이 컴퓨터에서 실제로 도는 verify와 차례를 다투지 않게 잠금 폴더를 나눈다
+_slots = tempfile.TemporaryDirectory()
+os.environ["GREENLIGHT_VERIFY_SLOT_DIR"] = _slots.name
+os.environ.pop("GREENLIGHT_VERIFY_SLOTS", None)
+os.environ.pop("GREENLIGHT_VERIFY_HELD", None)   # 검사 명령 안에서 이 테스트를 돌릴 때
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("verify_checks", REPO_ROOT / "scripts" / "verify-checks.py")
 m = importlib.util.module_from_spec(spec)
@@ -198,7 +204,13 @@ class BackgroundTest(CacheTest):
         self.write_agents("sleep 30; echo x >> runs")
         old = m.start(self.root, 60, False)[1]["pid"]
         run_file = m._state(self.root)[0]
-        run_file.write_text(json.dumps({"pid": old, "at": time.time() - 3600}), encoding="utf-8")   # 절전 뒤처럼 오래된 실행
+        self.assertEqual(m.start(self.root, 60, False)[1]["pid"], old)   # 같은 코드를 보는 실행은 이어받는다
+        begun = run_file.with_name(m.BEGUN_NAME)
+        for _ in range(100):   # 띄운 쪽이 시작 시각을 적은 뒤에 바꾼다
+            if begun.exists():
+                break
+            time.sleep(0.1)
+        begun.write_text(json.dumps({"at": time.time() - 3600}), encoding="utf-8")   # 절전 뒤처럼 오래된 실행
         new = m.start(self.root, 60, False)[1]["pid"]
         self.assertNotEqual(new, old)
         m.cancel(self.root)
@@ -238,6 +250,134 @@ class BackgroundTest(CacheTest):
             __import__("time").sleep(0.1)
         self.assertFalse(m.pid_alive(pid))
         self.assertEqual(self.runs(), 0)
+
+
+class SlotTest(unittest.TestCase):
+    """전체 검사는 저장소와 관계없이 정한 수만큼만 같이 돈다."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.base = Path(self._d.name)
+        self.log = self.base / "log"
+        env = {"GREENLIGHT_VERIFY_SLOT_DIR": str(self.base / "slots")}
+        patcher = unittest.mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.roots = []
+        self.addCleanup(lambda: [m.cancel(r) for r in self.roots])
+
+    def repo(self, name, seconds=0.5):
+        root = self.base / name
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        cmd = f'echo "+ {name}" >> "{self.log.as_posix()}"; sleep {seconds}; echo "- {name}" >> "{self.log.as_posix()}"'
+        (root / "AGENTS.md").write_text(KIT.format(cmd=cmd, override="(없음)"), encoding="utf-8")
+        self.roots.append(root)
+        return root
+
+    def lines(self):
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def until(self, cond, seconds=15):
+        end = time.monotonic() + seconds
+        while not cond():
+            self.assertLess(time.monotonic(), end, self.lines())
+            time.sleep(0.05)
+
+    def peak(self):
+        now = top = 0
+        for x in self.lines():
+            now += 1 if x[0] == "+" else -1
+            top = max(top, now)
+        return top
+
+    def test_one_at_a_time_by_default(self):
+        roots = [self.repo(n) for n in "abc"]
+        for r in roots:
+            m.start(r, 60, False)
+        self.assertEqual([m.wait(r, 60, False)[0] for r in roots], [0, 0, 0])
+        self.assertEqual((len(self.lines()), self.peak()), (6, 1))
+
+    def test_slots_allow_that_many(self):
+        with unittest.mock.patch.dict(os.environ, {"GREENLIGHT_VERIFY_SLOTS": "2"}):
+            roots = [self.repo(n, 2) for n in "abc"]
+            for r in roots:
+                m.start(r, 60, False)
+            self.assertEqual([m.wait(r, 60, False)[0] for r in roots], [0, 0, 0])
+        self.assertEqual(self.peak(), 2)
+
+    def test_queue_time_is_not_counted_and_wait_reports_state(self):
+        a, b = self.repo("a", 4), self.repo("b", 1)
+        m.start(a, 60, False)
+        self.until(self.lines)
+        m.start(b, 3, False)   # 제한 시간(3초)보다 오래 기다린다
+        self.assertEqual([(c, o["status"]) for c, o in (m.wait(a, 60, False, 0), m.wait(b, 3, False, 0))], [(4, "running"), (4, "queued")])
+        code, out = m.wait(b, 3, False)
+        self.assertEqual((code, out["status"]), (0, "pass"))
+        self.assertGreaterEqual(out["queuedSec"], 2)
+        self.assertLess(out["durationSec"], 3)
+        self.assertEqual(self.peak(), 1)
+
+    def test_cancel_while_queued_never_runs_it(self):
+        a, b, c = self.repo("a", 2), self.repo("b"), self.repo("c")
+        m.start(a, 60, False)
+        self.until(self.lines)
+        m.start(b, 60, False)
+        m.start(c, 60, False)
+        m.cancel(b)
+        self.assertEqual(m.wait(c, 60, False)[0], 0)
+        self.assertNotIn("+ b", self.lines())
+
+    @unittest.skipIf(os.name == "nt", "SIGKILL 없음")
+    def test_killed_holder_frees_the_slot(self):
+        a, b = self.repo("a", 3), self.repo("b")
+        pid = m.start(a, 60, False)[1]["pid"]
+        self.until(self.lines)
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+        self.assertEqual(m.wait(b, 60, False)[0], 0)
+
+    def test_files_changed_while_queued_are_seen(self):
+        a, b = self.repo("a", 2), self.repo("b")
+        git = lambda *x: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *x], cwd=b, check=True, capture_output=True)
+        git("add", "-A")
+        git("commit", "-qm", "c")
+        m.start(a, 60, False)
+        self.until(self.lines)
+        self.assertEqual(m.start(b, 60, True)[1]["status"], "started")
+        (b / "new.txt").write_text("x", encoding="utf-8")
+        self.assertEqual(m.wait(b, 60, True)[1]["status"], "dirty")
+        self.assertNotIn("+ b", self.lines())
+
+    def test_cached_and_quick_do_not_wait(self):
+        a, b = self.repo("a", 3), self.repo("b", 0)
+        self.assertEqual(m.run(b)[0], 0)
+        m.start(a, 60, False)
+        self.until(lambda: "+ a" in self.lines())
+        self.assertTrue(m.run(b)[1].get("cached"))
+        m.run_quick(b)
+        self.assertNotIn("- a", self.lines())
+
+    def test_start_replaces_a_run_of_other_code(self):
+        a = self.repo("a", 1)
+        old = m.start(a, 60, False)[1]["pid"]
+        (a / "x.txt").write_text("x", encoding="utf-8")
+        self.assertNotEqual(m.start(a, 60, False)[1]["pid"], old)
+        self.assertEqual(m.wait(a, 60, False)[0], 0)
+
+    def test_abandoned_queue_entry_gives_up(self):
+        run_file = self.base / "run.json"
+        run_file.write_text("{}", encoding="utf-8")
+        gone = m.abandoned(run_file)
+        self.assertFalse(gone())
+        with unittest.mock.patch.object(m.time, "time", return_value=time.time() + m.ABANDONED + 5):
+            self.assertTrue(gone())
+        with m.slot(), m.slot(lambda: True) as got:
+            self.assertFalse(got)
+
+    def test_nested_call_does_not_deadlock(self):
+        with m.slot(), unittest.mock.patch.dict(os.environ, {m.HELD_ENV: "1"}), m.slot(lambda: True) as got:
+            self.assertTrue(got)
 
 
 class QuickTest(CacheTest):
